@@ -19,11 +19,10 @@ const adminAuth = async (req, res, next) => {
       return res.status(401).json({ message: "Admin user not found" });
     }
 
-    // 3. Strict identity check: Only founder/admin accounts are allowed
+    // 3. Strict identity check: Only primary founder account is allowed
     const isAuthorized =
       user.role === "admin" ||
       user.email === "kuldeeprao9812@gmail.com" ||
-      user.email === "1kuldeeprao9812@gmail.com" ||
       user.email === process.env.EMAIL_USER;
 
     if (!isAuthorized) {

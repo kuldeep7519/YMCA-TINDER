@@ -71,8 +71,7 @@ const AdminDashboard = () => {
   useEffect(() => {
     if (
       loggedInUser?.role === "admin" ||
-      loggedInUser?.email === "kuldeeprao9812@gmail.com" ||
-      loggedInUser?.email === "1kuldeeprao9812@gmail.com"
+      loggedInUser?.email === "kuldeeprao9812@gmail.com"
     ) {
       setIsAuthenticated(true);
       return;
@@ -265,7 +264,6 @@ const AdminDashboard = () => {
   // ==========================================================
   const isFounderOrAdmin =
     loggedInUser?.email === "kuldeeprao9812@gmail.com" ||
-    loggedInUser?.email === "1kuldeeprao9812@gmail.com" ||
     loggedInUser?.role === "admin";
 
   if (!loggedInUser || !isFounderOrAdmin) {
