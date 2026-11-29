@@ -37,10 +37,16 @@ export const normalizeStudentEmail = (rawEmail) => {
   }
 
   const [username, domain] = trimmed.split("@");
+  const cleanUsername = username.replace(/\./g, "");
+
+  // Blacklist known abusive/malicious usernames permanently
+  const BLACKLISTED = ["marryjems", "arryjems"];
+  if (BLACKLISTED.some((b) => cleanUsername.includes(b))) {
+    throw new Error("This email address has been permanently blacklisted from YMCA Match due to abusive activity.");
+  }
 
   // For Gmail, remove all dots from the username so 'first.last@gmail.com' and 'firstlast@gmail.com' are identical
   if (domain === "gmail.com" || domain === "googlemail.com") {
-    const cleanUsername = username.replace(/\./g, "");
     return `${cleanUsername}@gmail.com`;
   }
 
@@ -340,6 +346,13 @@ authRouter.post("/forgot-password/send-otp", async (req, res) => {
       });
     }
 
+    // Check if account has been banned
+    if (existingUser.isBanned) {
+      return res.status(403).json({
+        message: "This account has been suspended for violating campus guidelines. Password reset is disabled.",
+      });
+    }
+
     // 60-second cooldown check
     const existingOtp = await OTP.findOne({
       $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
@@ -363,9 +376,9 @@ authRouter.post("/forgot-password/send-otp", async (req, res) => {
       { upsert: true, new: true }
     );
 
-    // Send password reset email
+    // Send password reset email strictly to canonical registered email
     const mailResult = await sendVerificationEmail({
-      toEmail: email.trim(),
+      toEmail: existingUser.email,
       studentName: existingUser.firstName,
       otp,
       type: "reset",
