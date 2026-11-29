@@ -96,6 +96,7 @@ const Body = () => {
     socket.on("newRequestNotification", () => {
       playNotificationSound();
       fetchBadgeCounts();
+      socket.emit("getOnlineUsers");
     });
 
     // Real-time notification when an unmatch occurs

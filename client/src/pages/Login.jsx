@@ -240,6 +240,11 @@ const Login = () => {
       return;
     }
 
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      setError("Password must be at least 8 characters and include at least one letter and one number.");
+      return;
+    }
+
     if (!age || Number(age) < 18 || Number(age) > 60) {
       setError("Please enter your age (must be between 18 and 60).");
       return;
@@ -519,8 +524,8 @@ const Login = () => {
       return;
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      setError("New password must be at least 6 characters long.");
+    if (!newPassword || newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      setError("New password must be at least 8 characters and include at least one letter and one number.");
       return;
     }
 
@@ -932,13 +937,13 @@ const Login = () => {
             {/* Password Fields */}
             <div className="space-y-3">
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300">New Password (min 6 chars)</label>
+                <label className="text-xs font-semibold text-slate-300">New Password (min 8 chars, letter + number)</label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     placeholder=""
                     autoComplete="new-password"
                     value={newPassword}
@@ -955,7 +960,7 @@ const Login = () => {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     placeholder=""
                     autoComplete="new-password"
                     value={confirmNewPassword}
@@ -1268,7 +1273,7 @@ const Login = () => {
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={isSignUp ? 8 : undefined}
                   placeholder=""
                   autoComplete={isSignUp ? "new-password" : "current-password"}
                   value={password}

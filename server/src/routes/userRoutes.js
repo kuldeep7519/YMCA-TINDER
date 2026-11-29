@@ -1,5 +1,7 @@
 import express from "express";
+import mongoose from "mongoose";
 import auth from "../middleware/auth.js";
+import { reportLimiter } from "../middleware/rateLimiters.js";
 import connectionModel from "../models/connectionModel.js";
 import User from "../models/userModel.js";
 import Block from "../models/blockModel.js";
@@ -9,13 +11,15 @@ import { DAILY_SWIPE_LIMIT, checkAndResetDailySwipes } from "./connectionRoutes.
 
 const userRouter = express.Router();
 
-// 0. Public Teaser Feed (Pre-Signup Curiosity & Blurred Previews)
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// 0. Public Teaser Feed (Curated synthetic cards only — zero real student profile leakage)
 userRouter.get("/user/teaser-feed", async (req, res) => {
   try {
-    const realUsers = await User.find({})
-      .select("firstName branch year age gender photoUrl bio interest")
-      .limit(8)
-      .lean();
+    const activeStudentCount = await User.countDocuments({
+      isBanned: { $ne: true },
+      isPaused: { $ne: true },
+    });
 
     const campusTeasers = [
       {
@@ -80,18 +84,16 @@ userRouter.get("/user/teaser-feed", async (req, res) => {
       },
     ];
 
-    const combined = [...realUsers, ...campusTeasers];
-
     const stats = {
-      totalSwiping: Math.max(52, realUsers.length * 12 + 28),
+      totalSwiping: Math.max(52, activeStudentCount),
       departments: ["Computer Engineering", "Mechanical", "Electrical", "IT", "ECE"],
       campus: "JC Bose UST (YMCA), Faridabad",
-      activeNow: 24,
+      activeNow: Math.min(24, Math.max(4, Math.floor(activeStudentCount / 3))),
     };
 
     res.status(200).json({
       success: true,
-      data: combined,
+      data: campusTeasers,
       stats,
     });
   } catch (err) {
@@ -134,16 +136,16 @@ userRouter.get("/user/request/recieved", auth, async (req, res) => {
         "interest",
       ]);
 
-    // Filter out any requests from blocked users
+    // Filter out any requests from blocked or banned users
     const filteredRequests = connectionrequest.filter(
-      (r) => r.fromuserid && !blockedIds.has(r.fromuserid._id.toString())
+      (r) => r.fromuserid && !r.fromuserid.isBanned && !blockedIds.has(r.fromuserid._id.toString())
     );
 
     res.status(200).json({
       data: filteredRequests,
     });
   } catch (err) {
-    res.status(401).send(err.message);
+    res.status(500).json({ message: "Failed to load connection requests" });
   }
 });
 
@@ -185,6 +187,7 @@ userRouter.get("/user/connection", auth, async (req, res) => {
         "year",
         "bio",
         "interest",
+        "isBanned",
       ])
       .populate("touserid", [
         "firstName",
@@ -196,6 +199,7 @@ userRouter.get("/user/connection", auth, async (req, res) => {
         "year",
         "bio",
         "interest",
+        "isBanned",
       ]);
 
     // Fetch all active chats involving logged-in user to attach streak & last message safely
@@ -256,7 +260,10 @@ userRouter.get("/user/connection", auth, async (req, res) => {
             ? connection.touserid
             : connection.fromuserid;
 
+        if (target.isBanned) return null;
+
         const targetObj = target.toObject ? target.toObject() : { ...target };
+        delete targetObj.isBanned;
         targetObj.isBlockedByMe = myBlockedIds.has(target._id.toString());
         targetObj.isBlockedByThem = theirBlockedIds.has(target._id.toString());
         targetObj.streak = streakMap.get(target._id.toString()) || 0;
@@ -276,7 +283,7 @@ userRouter.get("/user/connection", auth, async (req, res) => {
       data,
     });
   } catch (err) {
-    res.status(401).send(err.message);
+    res.status(500).json({ message: "Failed to load connections" });
   }
 });
 
@@ -311,25 +318,31 @@ userRouter.get("/user/feed", auth, async (req, res) => {
     // C. Always hide yourself
     hideusersfromfeed.add(loggedinuser._id.toString());
 
-    // D. Build query filters
+    // D. Build query filters (strictly exclude paused & banned accounts)
     const query = {
       _id: { $nin: Array.from(hideusersfromfeed) },
       isPaused: { $ne: true },
+      isBanned: { $ne: true },
     };
 
-    if (gender && gender !== "all") {
-      query.gender = gender.toLowerCase();
+    if (typeof gender === "string" && gender !== "all") {
+      const cleanGender = gender.toLowerCase().trim();
+      if (["male", "female", "others"].includes(cleanGender)) {
+        query.gender = cleanGender;
+      }
     }
-    if (branch && branch !== "all") {
-      const cleanBranch = branch.replace(/[()]/g, "").trim().split(" ")[0];
-      query.branch = { $regex: new RegExp(cleanBranch, "i") };
+    if (typeof branch === "string" && branch !== "all") {
+      const cleanBranch = escapeRegex(branch.replace(/[()]/g, "").trim().split(" ")[0]);
+      if (cleanBranch) {
+        query.branch = { $regex: new RegExp(cleanBranch, "i") };
+      }
     }
-    if (year && year !== "all") {
+    if (typeof year === "string" && year !== "all") {
       const yearMatch = year.match(/\d+(?:st|nd|rd|th)?/i);
       if (yearMatch) {
-        query.year = { $regex: new RegExp(yearMatch[0], "i") };
+        query.year = { $regex: new RegExp(escapeRegex(yearMatch[0]), "i") };
       } else {
-        query.year = year;
+        query.year = year.trim();
       }
     }
 
@@ -370,8 +383,7 @@ userRouter.get("/user/feed", auth, async (req, res) => {
 
     const finalFeed = [...completeProfiles, ...basicProfiles];
 
-    checkAndResetDailySwipes(loggedinuser);
-    await loggedinuser.save();
+    await checkAndResetDailySwipes(loggedinuser);
     const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (loggedinuser.dailySwipesCount || 0));
 
     res.json({
@@ -383,7 +395,7 @@ userRouter.get("/user/feed", auth, async (req, res) => {
       },
     });
   } catch (err) {
-    res.status(401).send(err.message);
+    res.status(500).json({ message: "Failed to load discover feed" });
   }
 });
 
@@ -393,8 +405,8 @@ userRouter.post(["/user/block/:targetUserId", "/user/block"], auth, async (req, 
     const loggedinuser = req.user;
     const targetUserId = req.params.targetUserId || req.body.targetUserId;
 
-    if (!targetUserId) {
-      return res.status(400).json({ message: "targetUserId is required" });
+    if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({ message: "Valid targetUserId is required" });
     }
 
     if (loggedinuser._id.toString() === targetUserId.toString()) {
@@ -402,7 +414,7 @@ userRouter.post(["/user/block/:targetUserId", "/user/block"], auth, async (req, 
     }
 
     // Check target exists
-    const target = await User.findById(targetUserId);
+    const target = await User.findById(targetUserId).select("firstName");
     if (!target) {
       return res.status(404).json({ message: "User not found" });
     }
@@ -420,7 +432,7 @@ userRouter.post(["/user/block/:targetUserId", "/user/block"], auth, async (req, 
       targetUserId,
     });
   } catch (err) {
-    res.status(500).json({ message: "Error blocking user: " + err.message });
+    res.status(500).json({ message: "Error blocking user" });
   }
 });
 
@@ -430,8 +442,8 @@ userRouter.post(["/user/unblock/:targetUserId", "/user/unblock"], auth, async (r
     const loggedinuser = req.user;
     const targetUserId = req.params.targetUserId || req.body.targetUserId;
 
-    if (!targetUserId) {
-      return res.status(400).json({ message: "targetUserId is required" });
+    if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({ message: "Valid targetUserId is required" });
     }
 
     await Block.findOneAndDelete({
@@ -445,18 +457,27 @@ userRouter.post(["/user/unblock/:targetUserId", "/user/unblock"], auth, async (r
       targetUserId,
     });
   } catch (err) {
-    res.status(500).json({ message: "Error unblocking user: " + err.message });
+    res.status(500).json({ message: "Error unblocking user" });
   }
 });
 
-// 5. Report a User (Moderation Feature)
-userRouter.post("/user/report/:targetUserId", auth, async (req, res) => {
+// 6. Report a User (Moderation Feature)
+const REPORT_REASON_ALIASES = {
+  "Fake Profile": "Fake Profile / Impersonation",
+  Spam: "Spam / Scams",
+};
+
+userRouter.post("/user/report/:targetUserId", auth, reportLimiter, async (req, res) => {
   try {
     const loggedinuser = req.user;
     const { targetUserId } = req.params;
     const { reason, details } = req.body;
 
-    if (!reason) {
+    if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({ message: "Invalid targetUserId" });
+    }
+
+    if (!reason || typeof reason !== "string") {
       return res.status(400).json({ message: "Please select a reason for reporting" });
     }
 
@@ -464,11 +485,18 @@ userRouter.post("/user/report/:targetUserId", auth, async (req, res) => {
       return res.status(400).json({ message: "You cannot report yourself" });
     }
 
+    const targetExists = await User.exists({ _id: targetUserId });
+    if (!targetExists) {
+      return res.status(404).json({ message: "Reported user does not exist" });
+    }
+
+    const normalizedReason = REPORT_REASON_ALIASES[reason.trim()] || reason.trim();
+
     const report = new Report({
       reporterId: loggedinuser._id,
       reportedUserId: targetUserId,
-      reason,
-      details: details || "",
+      reason: normalizedReason,
+      details: typeof details === "string" ? details.trim().slice(0, 500) : "",
     });
 
     await report.save();
@@ -477,7 +505,7 @@ userRouter.post("/user/report/:targetUserId", auth, async (req, res) => {
       message: "Report submitted successfully. Our safety team will review it.",
     });
   } catch (err) {
-    res.status(500).json({ message: "Error reporting user: " + err.message });
+    res.status(400).json({ message: err.message || "Error reporting user" });
   }
 });
 

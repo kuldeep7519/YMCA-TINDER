@@ -26,27 +26,38 @@ const getTransporter = () => {
   return null;
 };
 
+const escapeHtml = (str = "") =>
+  String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
 export const sendVerificationEmail = async ({ toEmail, studentName, otp, type = "signup" }) => {
   const transporter = getTransporter();
+  const safeName = escapeHtml(studentName || "there");
 
   const isReset = type === "reset";
   const emailHeading = isReset ? "Reset Your Account Password" : "Verify Your Student Email";
   const emailSubtitle = isReset
-    ? `Hey ${studentName || "there"}! Use this 6-digit code to securely reset your password on YMCA Match.`
-    : `Hey ${studentName || "there"}! Use this 6-digit code to verify your student account and start matching with batchmates at JC Bose UST.`;
+    ? `Hey ${safeName}! Use this 6-digit code to securely reset your password on YMCA Match.`
+    : `Hey ${safeName}! Use this 6-digit code to verify your student account and start matching with batchmates at JC Bose UST.`;
   const emailSubject = isReset
     ? `Your YMCA Match Password Reset Code: ${otp}`
     : `Your YMCA Match Verification Code: ${otp}`;
 
-  // Console log for local visibility
-  console.log(`
+  // Only print raw OTP in local development console when SMTP is not configured
+  if (!transporter && process.env.NODE_ENV !== "production") {
+    console.log(`
 ======================================================
-🔐 [YMCA Match] ${isReset ? "PASSWORD RESET" : "EMAIL VERIFICATION"} CODE
-📧 Recipient: ${toEmail} (${studentName || "Student"})
+🔐 [YMCA Match DEV] ${isReset ? "PASSWORD RESET" : "EMAIL VERIFICATION"} CODE
+📧 Recipient: ${toEmail}
 🔑 6-Digit OTP: ${otp}
 ⏳ Valid for: 10 minutes
 ======================================================
-  `);
+    `);
+  }
 
   if (!transporter) {
     return {

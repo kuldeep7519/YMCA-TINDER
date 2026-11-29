@@ -13,10 +13,14 @@ const adminAuth = async (req, res, next) => {
 
     // 2. Verify JWT signature
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded._id);
+    const user = await User.findById(decoded._id).select("-password");
 
     if (!user) {
       return res.status(401).json({ message: "Admin user not found" });
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== (user.tokenVersion ?? 0) || user.isBanned) {
+      return res.status(401).json({ message: "Admin session expired or unauthorized." });
     }
 
     // 3. Strict identity check: Only primary founder account is allowed
@@ -35,8 +39,8 @@ const adminAuth = async (req, res, next) => {
     req.user = user;
     req.isAdmin = true;
     next();
-  } catch (err) {
-    res.status(401).json({ message: "Admin authorization error: " + err.message });
+  } catch (_err) {
+    res.status(401).json({ message: "Admin authorization failed." });
   }
 };
 

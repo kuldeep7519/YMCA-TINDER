@@ -2807,9 +2807,9 @@ const Chat = () => {
             </div>
             <div className="flex items-center gap-2">
               <a
-                href={viewingPhotoUrl}
+                href={/^https?:\/\//i.test(viewingPhotoUrl) ? viewingPhotoUrl : "#"}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 download
                 className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-xs flex items-center gap-1.5 transition-colors"
                 title="Download or open original"

@@ -18,7 +18,9 @@ const reportSchema = new mongoose.Schema(
       enum: [
         "Inappropriate Photos",
         "Harassment / Abuse",
+        "Fake Profile",
         "Fake Profile / Impersonation",
+        "Spam",
         "Spam / Scams",
         "Other",
       ],

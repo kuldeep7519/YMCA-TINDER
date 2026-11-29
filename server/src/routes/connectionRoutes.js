@@ -1,7 +1,9 @@
 import express from "express";
+import mongoose from "mongoose";
 import connectionModel from "../models/connectionModel.js";
 import User from "../models/userModel.js";
 import Chat from "../models/chatModel.js";
+import Block from "../models/blockModel.js";
 import auth from "../middleware/auth.js";
 
 const connectionRouter = express.Router();
@@ -17,23 +19,58 @@ const getISTDateString = (date) => {
   }
 };
 
-export const checkAndResetDailySwipes = (user) => {
-  if (!user) return;
+export const checkAndResetDailySwipes = async (user) => {
+  if (!user) return user;
   const now = new Date();
+  const todayIST = getISTDateString(now);
   const lastDate = user.lastSwipeDate ? new Date(user.lastSwipeDate) : null;
 
-  if (!lastDate || getISTDateString(now) !== getISTDateString(lastDate)) {
-    user.dailySwipesCount = 0;
-    user.lastSwipeDate = now;
+  if (!lastDate || todayIST !== getISTDateString(lastDate)) {
+    const istMidnight = new Date(`${todayIST}T00:00:00+05:30`);
+    const updated = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        $or: [
+          { lastSwipeDate: { $lt: istMidnight } },
+          { lastSwipeDate: { $exists: false } },
+          { lastSwipeDate: null },
+        ],
+      },
+      { $set: { dailySwipesCount: 0, lastSwipeDate: now } },
+      { new: true }
+    );
+    if (updated) {
+      user.dailySwipesCount = updated.dailySwipesCount;
+      user.lastSwipeDate = updated.lastSwipeDate;
+    } else {
+      const fresh = await User.findById(user._id).select("dailySwipesCount lastSwipeDate");
+      if (fresh) {
+        user.dailySwipesCount = fresh.dailySwipesCount;
+        user.lastSwipeDate = fresh.lastSwipeDate;
+      }
+    }
   }
+  return user;
+};
+
+const consumeSwipeAtomically = async (user) => {
+  await checkAndResetDailySwipes(user);
+  const updated = await User.findOneAndUpdate(
+    { _id: user._id, dailySwipesCount: { $lt: DAILY_SWIPE_LIMIT } },
+    { $inc: { dailySwipesCount: 1 }, $set: { lastSwipeDate: new Date() } },
+    { new: true }
+  );
+  if (!updated) return null;
+  user.dailySwipesCount = updated.dailySwipesCount;
+  user.lastSwipeDate = updated.lastSwipeDate;
+  return updated;
 };
 
 // Check current user's daily swipe quota
 connectionRouter.get("/user/swipe-quota", auth, async (req, res) => {
   try {
     const user = req.user;
-    checkAndResetDailySwipes(user);
-    await user.save();
+    await checkAndResetDailySwipes(user);
 
     const remaining = Math.max(0, DAILY_SWIPE_LIMIT - (user.dailySwipesCount || 0));
     res.status(200).json({
@@ -43,7 +80,7 @@ connectionRouter.get("/user/swipe-quota", auth, async (req, res) => {
       remainingSwipes: remaining,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: "Failed to check swipe quota" });
   }
 });
 
@@ -55,30 +92,37 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
     const loggedinuser = req.user;
     const AllowedStatus = ["interested", "ignored", "superlike"];
 
-    if (status && !AllowedStatus.includes(status)) {
+    if (!status || !AllowedStatus.includes(status)) {
       return res.status(400).json({
         success: false,
         message: `Invalid status. Allowed values are: ${AllowedStatus.join(", ")}`,
       });
     }
 
-    // Daily limit check on positive swipes (interested & superlike)
-    if (status === "interested" || status === "superlike") {
-      checkAndResetDailySwipes(loggedinuser);
-      if ((loggedinuser.dailySwipesCount || 0) >= DAILY_SWIPE_LIMIT) {
-        return res.status(429).json({
-          success: false,
-          limitReached: true,
-          dailyLimit: DAILY_SWIPE_LIMIT,
-          remainingSwipes: 0,
-          message: `Daily campus swipe limit reached (${DAILY_SWIPE_LIMIT}/${DAILY_SWIPE_LIMIT}). Swipes recharge at midnight! 🌙`,
-        });
-      }
+    if (!mongoose.Types.ObjectId.isValid(to_id)) {
+      return res.status(400).json({ success: false, message: "Invalid target user ID" });
     }
 
-    const IsuserExist = await User.findOne({ _id: to_id });
+    if (to_id.toString() === loggedinuser._id.toString()) {
+      return res.status(400).json({ success: false, message: "You cannot swipe on yourself" });
+    }
+
+    // Reject if either user blocked the other
+    const hasBlock = await Block.findOne({
+      $or: [
+        { userId: loggedinuser._id, blockedUserId: to_id },
+        { userId: to_id, blockedUserId: loggedinuser._id },
+      ],
+    });
+    if (hasBlock) {
+      return res.status(403).json({ success: false, message: "Action unavailable for blocked users" });
+    }
+
+    const IsuserExist = await User.findOne({ _id: to_id, isBanned: { $ne: true } }).select(
+      "firstName lastName photoUrl branch year bio interest"
+    );
     if (!IsuserExist) {
-      return res.status(404).send("User does not exist");
+      return res.status(404).json({ success: false, message: "User does not exist" });
     }
 
     const ExistingConnection = await connectionModel.findOne({
@@ -97,13 +141,19 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
         (ExistingConnection.status === "interested" || ExistingConnection.status === "superlike");
 
       if (isReverseLike && (status === "interested" || status === "superlike")) {
+        const updatedQuotaUser = await consumeSwipeAtomically(loggedinuser);
+        if (!updatedQuotaUser) {
+          return res.status(429).json({
+            success: false,
+            limitReached: true,
+            dailyLimit: DAILY_SWIPE_LIMIT,
+            remainingSwipes: 0,
+            message: `Daily campus swipe limit reached (${DAILY_SWIPE_LIMIT}/${DAILY_SWIPE_LIMIT}). Swipes recharge at midnight! 🌙`,
+          });
+        }
+
         ExistingConnection.status = "accepted";
         await ExistingConnection.save();
-
-        // Consume 1 swipe on interested / superlike
-        loggedinuser.dailySwipesCount = (loggedinuser.dailySwipesCount || 0) + 1;
-        loggedinuser.lastSwipeDate = new Date();
-        await loggedinuser.save();
 
         // Real-time socket notification to the other user
         const io = req.app.get("io");
@@ -114,8 +164,7 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
           });
         }
 
-        checkAndResetDailySwipes(loggedinuser);
-        const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (loggedinuser.dailySwipesCount || 0));
+        const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (updatedQuotaUser.dailySwipesCount || 0));
 
         return res.status(200).json({
           success: true,
@@ -136,7 +185,24 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
         });
       }
 
-      return res.status(400).send("Connection request already exists");
+      return res.status(400).json({ success: false, message: "Connection request already exists" });
+    }
+
+    // Consume 1 swipe atomically BEFORE creating connection when positive swipe
+    let updatedQuotaUser = loggedinuser;
+    if (status === "interested" || status === "superlike") {
+      updatedQuotaUser = await consumeSwipeAtomically(loggedinuser);
+      if (!updatedQuotaUser) {
+        return res.status(429).json({
+          success: false,
+          limitReached: true,
+          dailyLimit: DAILY_SWIPE_LIMIT,
+          remainingSwipes: 0,
+          message: `Daily campus swipe limit reached (${DAILY_SWIPE_LIMIT}/${DAILY_SWIPE_LIMIT}). Swipes recharge at midnight! 🌙`,
+        });
+      }
+    } else {
+      await checkAndResetDailySwipes(loggedinuser);
     }
 
     const connection = new connectionModel({
@@ -147,13 +213,6 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
 
     await connection.save();
 
-    // Consume 1 swipe on interested / superlike and save
-    if (status === "interested" || status === "superlike") {
-      loggedinuser.dailySwipesCount = (loggedinuser.dailySwipesCount || 0) + 1;
-      loggedinuser.lastSwipeDate = new Date();
-      await loggedinuser.save();
-    }
-
     // Push real-time notification to recipient if online
     const io = req.app.get("io");
     if (io) {
@@ -163,8 +222,7 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
       });
     }
 
-    checkAndResetDailySwipes(loggedinuser);
-    const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (loggedinuser.dailySwipesCount || 0));
+    const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (updatedQuotaUser.dailySwipesCount || 0));
 
     res.status(200).json({
       message: "Request sent successfully",
@@ -172,7 +230,7 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
       dailyLimit: DAILY_SWIPE_LIMIT,
     });
   } catch (err) {
-    res.status(400).send(err.message);
+    res.status(500).json({ success: false, message: "Failed to process swipe request" });
   }
 });
 
@@ -184,8 +242,22 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
     const from_id = req.params.from_id;
     const AllowedStatus = ["accepted", "rejected"];
 
-    if (status && !AllowedStatus.includes(status)) {
-      return res.status(400).send("Status is not valid");
+    if (!status || !AllowedStatus.includes(status)) {
+      return res.status(400).json({ message: "Status is not valid" });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(from_id)) {
+      return res.status(400).json({ message: "Invalid sender user ID" });
+    }
+
+    const hasBlock = await Block.findOne({
+      $or: [
+        { userId: loggedinuser._id, blockedUserId: from_id },
+        { userId: from_id, blockedUserId: loggedinuser._id },
+      ],
+    });
+    if (hasBlock) {
+      return res.status(403).json({ message: "Action unavailable for blocked users" });
     }
 
     const connection = await connectionModel.findOne({
@@ -195,7 +267,7 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
     });
 
     if (!connection) {
-      return res.status(404).send("Connection request does not exist");
+      return res.status(404).json({ message: "Connection request does not exist" });
     }
 
     connection.status = status;
@@ -214,7 +286,7 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
 
     res.status(200).send(`${status} successfully`);
   } catch (err) {
-    res.status(400).send(err.message);
+    res.status(500).json({ message: "Failed to review request" });
   }
 });
 
@@ -227,8 +299,8 @@ connectionRouter.post(
       const loggedinuser = req.user;
       const targetUserId = req.params.targetUserId || req.body.targetUserId;
 
-      if (!targetUserId) {
-        return res.status(400).json({ success: false, message: "targetUserId is required" });
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+        return res.status(400).json({ success: false, message: "Valid targetUserId is required" });
       }
 
       // Mark connection as rejected so they do NOT reappear in each other's swipe feed

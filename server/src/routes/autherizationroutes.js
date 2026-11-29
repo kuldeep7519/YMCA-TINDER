@@ -3,16 +3,114 @@ import OTP from "../models/otpModel.js";
 import express from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
 import { sendVerificationEmail } from "../utils/mailer.js";
+import { otpSendLimiter, authActionLimiter } from "../middleware/rateLimiters.js";
 
 const authRouter = express.Router();
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-  maxAge: 7 * 24 * 60 * 60 * 1000,
+const MAX_OTP_ATTEMPTS = 5;
+
+export const getCookieOptions = (req) => {
+  const isHttps =
+    process.env.NODE_ENV === "production" ||
+    req?.secure ||
+    req?.headers?.["x-forwarded-proto"] === "https";
+
+  return {
+    httpOnly: true,
+    secure: Boolean(isHttps),
+    sameSite: process.env.CROSS_SITE_COOKIES === "true" && isHttps ? "none" : "lax",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+};
+
+const signAuthToken = (user) =>
+  jwt.sign(
+    { _id: user._id, tokenVersion: user.tokenVersion ?? 0 },
+    process.env.JWT_SECRET,
+    { expiresIn: "7d" }
+  );
+
+const sanitizeUserPayload = (user) => ({
+  _id: user._id,
+  firstName: user.firstName,
+  lastName: user.lastName,
+  email: user.email,
+  branch: user.branch,
+  year: user.year,
+  age: user.age,
+  gender: user.gender,
+  photoUrl: user.photoUrl,
+  bio: user.bio,
+  interest: user.interest,
+  role:
+    user.role === "admin" ||
+    user.email?.toLowerCase().trim() === (process.env.ADMIN_EMAIL || "kuldeeprao9812@gmail.com").toLowerCase().trim()
+      ? "admin"
+      : "user",
+  isEmailVerified: user.isEmailVerified,
 });
+
+const validateStrongPassword = (password) => {
+  if (typeof password !== "string" || password.length < 8 || password.length > 72) {
+    return "Password must be between 8 and 72 characters long.";
+  }
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    return "Password must include at least one letter and one number.";
+  }
+  return null;
+};
+
+const verifyOtpRecord = async (normalizedEmail, rawEmail, otpInput, { deleteOnSuccess = false } = {}) => {
+  if (typeof otpInput !== "string" && typeof otpInput !== "number") {
+    const err = new Error("A 6-digit verification code is required.");
+    err.status = 400;
+    throw err;
+  }
+
+  const trimmedOtp = String(otpInput).trim();
+  if (!/^\d{6}$/.test(trimmedOtp)) {
+    const err = new Error("Please provide a valid 6-digit numeric verification code.");
+    err.status = 400;
+    throw err;
+  }
+
+  const emailQuery = {
+    $or: [{ email: normalizedEmail }, { email: rawEmail.toLowerCase().trim() }],
+  };
+
+  const record = await OTP.findOne(emailQuery);
+  if (!record) {
+    const err = new Error("Invalid or expired verification code. Please request a new code.");
+    err.status = 400;
+    throw err;
+  }
+
+  if ((record.attempts || 0) >= MAX_OTP_ATTEMPTS) {
+    await OTP.deleteMany(emailQuery);
+    const err = new Error("Too many failed verification attempts. Please request a new code.");
+    err.status = 429;
+    throw err;
+  }
+
+  const storedOtp = String(record.otp || "").trim();
+  const isMatch =
+    storedOtp.length === 6 &&
+    crypto.timingSafeEqual(Buffer.from(storedOtp, "utf8"), Buffer.from(trimmedOtp, "utf8"));
+
+  if (!isMatch) {
+    record.attempts = (record.attempts || 0) + 1;
+    await record.save();
+    const err = new Error("Invalid or expired verification code. Please check your inbox or request a new code.");
+    err.status = 400;
+    throw err;
+  }
+
+  if (deleteOnSuccess) {
+    await OTP.deleteMany(emailQuery);
+  }
+};
 
 // Canonical Email Normalization:
 // 1. Blocks email aliases & plus-tags (e.g. user+tag@gmail.com)
@@ -54,10 +152,10 @@ export const normalizeStudentEmail = (rawEmail) => {
 };
 
 // 1. Send 6-digit Verification OTP to Student Email
-authRouter.post("/send-otp", async (req, res) => {
+authRouter.post("/send-otp", otpSendLimiter, async (req, res) => {
   try {
     const { email, firstName } = req.body;
-    if (!email || !email.trim()) {
+    if (!email || typeof email !== "string" || !email.trim()) {
       return res.status(400).json({ message: "Student email is required" });
     }
 
@@ -86,27 +184,27 @@ authRouter.post("/send-otp", async (req, res) => {
       }
     }
 
-    // Generate random 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically random 6-digit OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
 
-    // Upsert OTP with fresh timestamp (MongoDB TTL auto-deletes after 10 mins)
+    // Upsert OTP with fresh timestamp and reset failed attempts counter
     await OTP.findOneAndUpdate(
       { email: normalizedEmail },
-      { email: normalizedEmail, otp, createdAt: new Date() },
+      { email: normalizedEmail, otp, attempts: 0, createdAt: new Date() },
       { upsert: true, new: true }
     );
 
-    // Send email via Nodemailer (send to the student's entered address)
+    // Send email via Nodemailer strictly to canonical/validated student email
     const mailResult = await sendVerificationEmail({
-      toEmail: email.trim(),
-      studentName: firstName,
+      toEmail: normalizedEmail,
+      studentName: typeof firstName === "string" ? firstName.trim() : "",
       otp,
     });
 
     if (!mailResult.sent && mailResult.mode !== "development") {
       return res.status(500).json({
         message:
-          "Could not send email. Google returned an authentication error: Please ensure you are using a 16-character Google App Password (not your normal Gmail password).",
+          "Could not send email. Please check server email delivery configuration.",
       });
     }
 
@@ -120,38 +218,27 @@ authRouter.post("/send-otp", async (req, res) => {
 });
 
 // 2. Validate OTP code
-authRouter.post("/verify-otp", async (req, res) => {
+authRouter.post("/verify-otp", authActionLimiter, async (req, res) => {
   try {
     const { email, otp } = req.body;
-    if (!email || !otp) {
+    if (!email || typeof email !== "string" || !otp) {
       return res.status(400).json({ message: "Email and verification code are required" });
     }
 
     const normalizedEmail = normalizeStudentEmail(email);
-
-    const record = await OTP.findOne({
-      $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-      otp: otp.toString().trim(),
-    });
-
-    if (!record) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid or expired verification code. Please check your inbox or request a new code.",
-      });
-    }
+    await verifyOtpRecord(normalizedEmail, email, otp, { deleteOnSuccess: false });
 
     res.status(200).json({
       success: true,
       message: "Email verified successfully!",
     });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 400).json({ success: false, message: err.message });
   }
 });
 
-// 3. Complete Signup with verified email
-authRouter.post("/signup", async (req, res) => {
+// 3. Complete Signup with MANDATORY verified email OTP
+authRouter.post("/signup", authActionLimiter, async (req, res) => {
   try {
     const {
       firstName,
@@ -168,10 +255,15 @@ authRouter.post("/signup", async (req, res) => {
       otp,
     } = req.body;
 
-    if (!photoUrl || !photoUrl.trim() || photoUrl.startsWith("blob:") || !/^https?:\/\//i.test(photoUrl)) {
+    if (!photoUrl || typeof photoUrl !== "string" || !photoUrl.trim() || photoUrl.startsWith("blob:") || !/^https?:\/\//i.test(photoUrl)) {
       return res.status(400).json({
         message: "Profile photo is compulsory! Please upload a valid photo of yourself.",
       });
+    }
+
+    const pwError = validateStrongPassword(password);
+    if (pwError) {
+      return res.status(400).json({ message: pwError });
     }
 
     const normalizedEmail = normalizeStudentEmail(email);
@@ -186,26 +278,10 @@ authRouter.post("/signup", async (req, res) => {
       });
     }
 
-    // Verify OTP if provided
-    if (otp) {
-      const validOtp = await OTP.findOne({
-        $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-        otp: otp.toString().trim(),
-      });
+    // Strictly require and verify OTP (never optional!)
+    await verifyOtpRecord(normalizedEmail, email, otp, { deleteOnSuccess: true });
 
-      if (!validOtp) {
-        return res.status(400).json({
-          message: "Invalid or expired verification code. Please request a new code.",
-        });
-      }
-
-      // Delete used OTP
-      await OTP.deleteMany({
-        $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-      });
-    }
-
-    const hashpassword = await bcrypt.hash(password, 10);
+    const hashpassword = await bcrypt.hash(password, 12);
 
     const user = new User({
       firstName,
@@ -213,66 +289,47 @@ authRouter.post("/signup", async (req, res) => {
       age: Number(age) || 20,
       gender,
       branch,
-      interest: interest || [],
+      interest: Array.isArray(interest) ? interest.slice(0, 20) : [],
       email: normalizedEmail, // saved as canonical normalized email
       year,
       password: hashpassword,
-      bio: bio || "Hey there! I am using YMCA Match.",
-      photoUrl,
+      bio: typeof bio === "string" && bio.trim() ? bio.trim() : "Hey there! I am using YMCA Match.",
+      photoUrl: photoUrl.trim(),
       isEmailVerified: true,
     });
 
     await user.save();
 
-    const token = jwt.sign(
-      { _id: user._id },
-      process.env.JWT_SECRET,
-      { expiresIn: "7d" }
-    );
-
-    res.cookie("token", token, getCookieOptions());
+    const token = signAuthToken(user);
+    res.cookie("token", token, getCookieOptions(req));
 
     res.status(201).json({
       message: "Signup successful!",
-      token,
-      user: {
-        _id: user._id,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        email: user.email,
-        branch: user.branch,
-        year: user.year,
-        age: user.age,
-        gender: user.gender,
-        photoUrl: user.photoUrl,
-        bio: user.bio,
-        interest: user.interest,
-        role: user.role || (user.email === "kuldeeprao9812@gmail.com" ? "admin" : "user"),
-        isEmailVerified: user.isEmailVerified,
-      },
+      user: sanitizeUserPayload(user),
     });
   } catch (err) {
-    res.status(400).send(err.message);
+    res.status(err.status || 400).json({ message: err.message });
   }
 });
 
 // 4. Login
-authRouter.post("/login", async (req, res) => {
+authRouter.post("/login", authActionLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (!email || typeof email !== "string" || !password || typeof password !== "string") {
       return res.status(400).json({ message: "Email and password are required" });
     }
 
     const normalizedEmail = normalizeStudentEmail(email);
 
-    // Support both canonical and legacy email formats
+    // Support both canonical and legacy email formats; explicitly select password hash
     const existinguser = await User.findOne({
       $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-    });
+    }).select("+password");
+
     if (!existinguser) {
       return res.status(400).json({
-        message: "No account found with this email. Please check your spelling or sign up.",
+        message: "Invalid email or password. Please check your credentials.",
       });
     }
 
@@ -283,7 +340,7 @@ authRouter.post("/login", async (req, res) => {
 
     if (!ispasswordCorrect) {
       return res.status(400).json({
-        message: "Incorrect password. Please try again.",
+        message: "Invalid email or password. Please check your credentials.",
       });
     }
 
@@ -295,42 +352,23 @@ authRouter.post("/login", async (req, res) => {
       });
     }
 
-    const token = jwt.sign(
-      { _id: existinguser._id },
-      process.env.JWT_SECRET,
-      { expiresIn: "7d" }
-    );
-    res.cookie("token", token, getCookieOptions());
+    const token = signAuthToken(existinguser);
+    res.cookie("token", token, getCookieOptions(req));
 
     res.status(200).json({
       message: "Login successful!",
-      token,
-      user: {
-        _id: existinguser._id,
-        firstName: existinguser.firstName,
-        lastName: existinguser.lastName,
-        email: existinguser.email,
-        branch: existinguser.branch,
-        year: existinguser.year,
-        age: existinguser.age,
-        gender: existinguser.gender,
-        photoUrl: existinguser.photoUrl,
-        bio: existinguser.bio,
-        interest: existinguser.interest,
-        role: existinguser.role || (existinguser.email === "kuldeeprao9812@gmail.com" ? "admin" : "user"),
-        isEmailVerified: existinguser.isEmailVerified,
-      },
+      user: sanitizeUserPayload(existinguser),
     });
   } catch (err) {
-    res.status(400).send(err.message);
+    res.status(400).json({ message: err.message });
   }
 });
 
 // 5. Forgot Password - Send 6-digit OTP to registered email
-authRouter.post("/forgot-password/send-otp", async (req, res) => {
+authRouter.post("/forgot-password/send-otp", otpSendLimiter, async (req, res) => {
   try {
     const { email } = req.body;
-    if (!email || !email.trim()) {
+    if (!email || typeof email !== "string" || !email.trim()) {
       return res.status(400).json({ message: "Student email is required" });
     }
 
@@ -366,13 +404,13 @@ authRouter.post("/forgot-password/send-otp", async (req, res) => {
       }
     }
 
-    // Generate random 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically random 6-digit OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
 
-    // Upsert OTP with fresh timestamp
+    // Upsert OTP with fresh timestamp & reset attempts
     await OTP.findOneAndUpdate(
       { email: normalizedEmail },
-      { email: normalizedEmail, otp, createdAt: new Date() },
+      { email: normalizedEmail, otp, attempts: 0, createdAt: new Date() },
       { upsert: true, new: true }
     );
 
@@ -400,37 +438,24 @@ authRouter.post("/forgot-password/send-otp", async (req, res) => {
 });
 
 // 6. Forgot Password - Verify OTP and Reset Password
-authRouter.post("/forgot-password/reset", async (req, res) => {
+authRouter.post("/forgot-password/reset", authActionLimiter, async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
 
-    if (!email || !otp || !newPassword) {
+    if (!email || typeof email !== "string" || !otp || !newPassword) {
       return res.status(400).json({
         message: "Email, verification code, and new password are required.",
       });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({
-        message: "New password must be at least 6 characters long.",
-      });
+    const pwError = validateStrongPassword(newPassword);
+    if (pwError) {
+      return res.status(400).json({ message: pwError });
     }
 
     const normalizedEmail = normalizeStudentEmail(email);
 
-    // Verify OTP
-    const validOtp = await OTP.findOne({
-      $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-      otp: otp.toString().trim(),
-    });
-
-    if (!validOtp) {
-      return res.status(400).json({
-        message: "Invalid or expired verification code. Please request a new code.",
-      });
-    }
-
-    // Find user
+    // Find user before consuming OTP or check ban status
     const user = await User.findOne({
       $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
     });
@@ -440,44 +465,36 @@ authRouter.post("/forgot-password/reset", async (req, res) => {
       });
     }
 
-    // Hash and update password
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    if (user.isBanned) {
+      await OTP.deleteMany({
+        $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
+      });
+      return res.status(403).json({
+        message: "This account has been suspended. Password reset is not permitted.",
+      });
+    }
+
+    // Verify and consume OTP atomically
+    await verifyOtpRecord(normalizedEmail, email, otp, { deleteOnSuccess: true });
+
+    // Hash and update password + revoke all prior JWT sessions
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
     user.password = hashedPassword;
     user.email = normalizedEmail; // update to canonical format
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
-    // Delete used OTP
-    await OTP.deleteMany({
-      $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
-    });
-
-    // Generate JWT and log user in immediately
-    const token = jwt.sign({ _id: user._id }, process.env.JWT_SECRET, {
-      expiresIn: "7d",
-    });
-    res.cookie("token", token, getCookieOptions());
+    // Generate fresh JWT for the new tokenVersion and log user in
+    const token = signAuthToken(user);
+    res.cookie("token", token, getCookieOptions(req));
 
     res.status(200).json({
       success: true,
       message: "Password reset successfully! Logged in.",
-      token,
-      user: {
-        _id: user._id,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        email: user.email,
-        branch: user.branch,
-        year: user.year,
-        age: user.age,
-        gender: user.gender,
-        photoUrl: user.photoUrl,
-        bio: user.bio,
-        interest: user.interest,
-        isEmailVerified: user.isEmailVerified,
-      },
+      user: sanitizeUserPayload(user),
     });
   } catch (err) {
-    res.status(500).json({ message: "Failed to reset password: " + err.message });
+    res.status(err.status || 500).json({ message: err.message || "Failed to reset password" });
   }
 });
 

@@ -11,6 +11,7 @@ const messageSchema = new mongoose.Schema(
       type: String,
       required: false,
       trim: true,
+      maxLength: 2000,
       default: "",
     },
     messageType: {
@@ -21,10 +22,24 @@ const messageSchema = new mongoose.Schema(
     imageUrl: {
       type: String,
       default: null,
+      validate(value) {
+        if (value && !/^https?:\/\//i.test(value)) {
+          throw new Error("Invalid image URL scheme.");
+        }
+      },
     },
     audioUrl: {
       type: String,
       default: null,
+      validate(value) {
+        if (
+          value &&
+          !/^https?:\/\//i.test(value) &&
+          !/^data:audio\/(webm|mp4|ogg|mpeg|wav)(;\s*codecs=[a-z0-9.,-]+)?;base64,/i.test(value)
+        ) {
+          throw new Error("Invalid audio format.");
+        }
+      },
     },
     audioDuration: {
       type: Number,
@@ -77,6 +92,7 @@ const chatSchema = new mongoose.Schema(
     messages: [messageSchema],
     theme: {
       type: String,
+      enum: ["classic", "ocean", "sunset", "emerald", "cyberpunk", "rose", "stealth"],
       default: "classic",
       trim: true,
     },

@@ -32,6 +32,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       trim: true,
       required: true,
+      select: false,
     },
     age: {
       type: Number,
@@ -71,6 +72,11 @@ const userSchema = new mongoose.Schema(
     interest: {
       type: [String],
       default: [],
+      validate(arr) {
+        if (!Array.isArray(arr) || arr.length > 20 || arr.some((item) => typeof item !== "string" || item.length > 50)) {
+          throw new Error("Interests must be an array of at most 20 short tags.");
+        }
+      },
     },
     isPaused: {
       type: Boolean,
@@ -94,6 +100,10 @@ const userSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
     dailySwipesCount: {
       type: Number,
       default: 0,
@@ -105,6 +115,14 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+userSchema.set("toJSON", {
+  transform: (_doc, ret) => {
+    delete ret.password;
+    delete ret.__v;
+    return ret;
+  },
+});
 
 const User = mongoose.model("User", userSchema);
 export default User;

@@ -162,7 +162,7 @@ const Navbar = () => {
                     Campus Matches
                   </Link>
                 </li>
-                {(user.role === "admin" || user.email === "kuldeeprao9812@gmail.com") && (
+                {user.role === "admin" && (
                   <li>
                     <Link
                       to="/admin"

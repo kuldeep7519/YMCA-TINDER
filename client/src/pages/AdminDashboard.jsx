@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { useSelector } from "react-redux";
+import { useSelector, useDispatch } from "react-redux";
 import axiosClient from "../utils/axiosClient";
+import { addUser } from "../utils/userSlice";
 import {
   ShieldAlert,
   ShieldCheck,
@@ -26,10 +27,12 @@ import {
 
 const AdminDashboard = () => {
   const navigate = useNavigate();
+  const dispatch = useDispatch();
   const loggedInUser = useSelector((store) => store.user);
 
-  // Auth gate state
-  const [adminKey, setAdminKey] = useState(() => sessionStorage.getItem("ymca_admin_key") || "");
+  // Auth gate state (uses verified HttpOnly session cookie — no sessionStorage secrets)
+  const [checkingSession, setCheckingSession] = useState(!loggedInUser);
+  const [manuallyLocked, setManuallyLocked] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState("");
   const [passcodeError, setPasscodeError] = useState("");
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -57,26 +60,41 @@ const AdminDashboard = () => {
   const [confirmDeleteModal, setConfirmDeleteModal] = useState(null); // user object
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Helper to attach admin headers for requests
-  const getAdminHeaders = () => {
-    return adminKey ? { "x-admin-key": adminKey } : {};
-  };
+  // Helper (HttpOnly cookie carries verified auth automatically via withCredentials)
+  const getAdminHeaders = () => ({});
 
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // 1. Check if user is pre-authorized by session or cookie role
+  // Hydrate Redux user on direct /admin visits so authorized admins aren't treated as logged out
   useEffect(() => {
-    if (
-      loggedInUser?.role === "admin" ||
-      loggedInUser?.email === "kuldeeprao9812@gmail.com"
-    ) {
-      setIsAuthenticated(true);
+    if (loggedInUser) {
+      setCheckingSession(false);
       return;
     }
-  }, [loggedInUser]);
+    let mounted = true;
+    axiosClient
+      .get("/profile/view")
+      .then((res) => {
+        if (mounted) dispatch(addUser(res.data.user || res.data));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setCheckingSession(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [loggedInUser, dispatch]);
+
+  // 1. Check if user is pre-authorized by verified cookie session role
+  useEffect(() => {
+    if (!manuallyLocked && loggedInUser?.role === "admin") {
+      setIsAuthenticated(true);
+    }
+  }, [loggedInUser, manuallyLocked]);
 
   // 2. Fetch Dashboard Data
   const fetchDashboardData = async () => {
@@ -97,8 +115,6 @@ const AdminDashboard = () => {
       console.error("Failed to load admin data:", err);
       if (err.response?.status === 401 || err.response?.status === 403) {
         setIsAuthenticated(false);
-        sessionStorage.removeItem("ymca_admin_key");
-        setAdminKey("");
       }
     } finally {
       setLoadingData(false);
@@ -146,8 +162,7 @@ const AdminDashboard = () => {
       });
 
       if (res.data.success) {
-        sessionStorage.setItem("ymca_admin_key", passcodeInput.trim());
-        setAdminKey(passcodeInput.trim());
+        setManuallyLocked(false);
         setIsAuthenticated(true);
         setPasscodeInput("");
       }
@@ -260,11 +275,17 @@ const AdminDashboard = () => {
 
   // ==========================================================
   // VIEW: 404 FOR UNAUTHORIZED VISITORS (Stealth Mode)
-  // If user is not logged in as Kuldeep/Admin, hide admin portal completely
+  // If user is not logged in with admin role, hide admin portal completely
   // ==========================================================
-  const isFounderOrAdmin =
-    loggedInUser?.email === "kuldeeprao9812@gmail.com" ||
-    loggedInUser?.role === "admin";
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen bg-[#07080E] flex items-center justify-center text-white">
+        <span className="loading loading-spinner loading-lg text-purple-500"></span>
+      </div>
+    );
+  }
+
+  const isFounderOrAdmin = loggedInUser?.role === "admin";
 
   if (!loggedInUser || !isFounderOrAdmin) {
     return (
@@ -318,7 +339,7 @@ const AdminDashboard = () => {
               <KeyRound className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
                 type="password"
-                placeholder="Enter admin passcode (e.g. LUND LELE GANDU)"
+                placeholder="Enter master admin passcode"
                 value={passcodeInput}
                 onChange={(e) => setPasscodeInput(e.target.value)}
                 className="w-full pl-11 pr-4 py-3 bg-[#171A2B] border border-white/10 rounded-2xl text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-500 transition-colors"
@@ -416,8 +437,7 @@ const AdminDashboard = () => {
 
           <button
             onClick={() => {
-              sessionStorage.removeItem("ymca_admin_key");
-              setAdminKey("");
+              setManuallyLocked(true);
               setIsAuthenticated(false);
             }}
             className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-colors"

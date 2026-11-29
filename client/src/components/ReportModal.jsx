@@ -5,8 +5,8 @@ import axiosClient from "../utils/axiosClient";
 const REPORT_REASONS = [
   "Inappropriate Photos",
   "Harassment / Abuse",
-  "Fake Profile",
-  "Spam",
+  "Fake Profile / Impersonation",
+  "Spam / Scams",
   "Other",
 ];
 

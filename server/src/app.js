@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import cors from "cors";
 import express from "express";
 import cookieparser from "cookie-parser";
+import helmet from "helmet";
 import authRouter from "./routes/autherizationroutes.js";
 import ProfileRoute from "./routes/profileRoutes.js";
 import connectionRouter from "./routes/connectionRoutes.js";
@@ -13,12 +14,23 @@ import chatRouter from "./routes/chatRoutes.js";
 import uploadRouter from "./routes/uploadRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
 import initializeSocket from "./utils/socket.js";
+import { apiLimiter } from "./middleware/rateLimiters.js";
 
 dotenv.config();
 
 const app = express();
-// Enable trust proxy for Nginx / reverse proxy deployment
+app.disable("x-powered-by");
+
+// Enable trust proxy for Nginx / Cloudflare reverse proxy deployment
 app.set("trust proxy", 1);
+
+// Enforce strict security headers across API responses
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    contentSecurityPolicy: false, // SPA HTML CSP should be configured in Nginx
+  })
+);
 
 // Disable ETags globally to prevent stale 304 Not Modified caching on dynamic dating APIs
 app.set("etag", false);
@@ -40,13 +52,11 @@ app.set("io", io);
 app.use(cookieparser());
 
 const allowedOrigins = [
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:5173",
   "https://ymcamatch.in",
   "https://www.ymcamatch.in",
-  "http://ymcamatch.in",
-  "http://www.ymcamatch.in",
+  ...(process.env.NODE_ENV !== "production"
+    ? ["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173"]
+    : []),
 ];
 
 if (process.env.CLIENT_URL) {
@@ -56,22 +66,33 @@ if (process.env.CLIENT_URL) {
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile, curl, or same-origin)
+      // Allow same-origin / server-to-server requests with no Origin header, or strictly allowlisted domains
       if (!origin || allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      return callback(null, true); // Fallback to allow during deployment setup
+      return callback(new Error("CORS policy: Origin not allowed"), false);
     },
     credentials: true,
   })
 );
 
-// High-capacity payload limit to prevent 413 Payload Too Large on student photos
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+// Bounded JSON/urlencoded payload limits (images use multipart upload capped at 5MB)
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ limit: "2mb", extended: true }));
 
-// Serve locally uploaded files statically
-app.use("/uploads", express.static(path.resolve("public/uploads")));
+// Global rate limiter across API traffic
+app.use(apiLimiter);
+
+// Serve locally uploaded files safely when local fallback is active
+app.use(
+  "/uploads",
+  express.static(path.resolve("public/uploads"), {
+    setHeaders: (res) => {
+      res.set("X-Content-Type-Options", "nosniff");
+      res.set("Content-Security-Policy", "default-src 'none'; img-src 'self'");
+    },
+  })
+);
 
 // Routes - Support both root `/` and `/api` prefix for seamless production reverse proxying (Nginx/Render/Vercel)
 const mountRoutes = (basePath = "") => {

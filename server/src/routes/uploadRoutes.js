@@ -1,6 +1,7 @@
 import express from "express";
 import multer from "multer";
 import auth from "../middleware/auth.js";
+import { uploadLimiter } from "../middleware/rateLimiters.js";
 import { upload, uploadToCloudOrLocal, uploadChatImage } from "../utils/uploader.js";
 
 const uploadRouter = express.Router();
@@ -12,7 +13,7 @@ const safeUploadSingle = (fieldName) => (req, res, next) => {
     if (err) {
       if (err instanceof multer.MulterError) {
         if (err.code === "LIMIT_FILE_SIZE") {
-          return res.status(400).json({ message: "Photo file exceeds maximum size limit (25MB)." });
+          return res.status(400).json({ message: "Photo file exceeds maximum size limit (5MB)." });
         }
         return res.status(400).json({ message: `Upload error: ${err.message}` });
       }
@@ -22,8 +23,8 @@ const safeUploadSingle = (fieldName) => (req, res, next) => {
   });
 };
 
-// 1. Generic photo upload (Used during student signup/registration)
-uploadRouter.post("/upload", safeUploadSingle("photo"), async (req, res) => {
+// 1. Generic photo upload (Used during student signup/registration, strictly rate-limited)
+uploadRouter.post("/upload", uploadLimiter, safeUploadSingle("photo"), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: "No photo file provided" });
@@ -48,6 +49,7 @@ uploadRouter.post("/upload", safeUploadSingle("photo"), async (req, res) => {
 uploadRouter.post(
   "/upload/profile-photo",
   auth,
+  uploadLimiter,
   safeUploadSingle("photo"),
   async (req, res) => {
     try {
@@ -81,6 +83,7 @@ uploadRouter.post(
 uploadRouter.post(
   "/upload/chat-image",
   auth,
+  uploadLimiter,
   safeUploadSingle("image"),
   async (req, res) => {
     try {
