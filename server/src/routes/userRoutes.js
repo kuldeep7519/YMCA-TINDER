@@ -291,7 +291,8 @@ userRouter.get("/user/connection", auth, async (req, res) => {
 userRouter.get("/user/feed", auth, async (req, res) => {
   try {
     const loggedinuser = req.user;
-    const { gender, branch, year } = req.query;
+    const { gender, branch, year, limit: rawLimit, excludeIds } = req.query;
+    const limit = Math.min(40, Math.max(1, parseInt(rawLimit, 10) || 25));
 
     // A. Find all connection requests involving logged-in user
     const connections = await connectionModel
@@ -305,6 +306,19 @@ userRouter.get("/user/feed", auth, async (req, res) => {
       if (req.fromuserid) hideusersfromfeed.add(req.fromuserid.toString());
       if (req.touserid) hideusersfromfeed.add(req.touserid.toString());
     });
+
+    // Exclude profiles already queued in the client's current deck batch
+    if (typeof excludeIds === "string" && excludeIds.trim()) {
+      excludeIds
+        .split(",")
+        .slice(0, 60)
+        .forEach((id) => {
+          const clean = id.trim();
+          if (mongoose.Types.ObjectId.isValid(clean)) {
+            hideusersfromfeed.add(clean);
+          }
+        });
+    }
 
     // B. Find all blocks involving logged-in user
     const blocks = await Block.find({
@@ -358,10 +372,14 @@ userRouter.get("/user/feed", auth, async (req, res) => {
         "bio",
         "interest",
       ])
+      .limit(limit + 1)
       .lean();
 
+    const hasMore = users.length > limit;
+    const batchUsers = users.slice(0, limit);
+
     // Fisher-Yates (Knuth) Shuffle algorithm for fair, randomized campus discovery
-    const shuffledUsers = [...users];
+    const shuffledUsers = [...batchUsers];
     for (let i = shuffledUsers.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [shuffledUsers[i], shuffledUsers[j]] = [shuffledUsers[j], shuffledUsers[i]];
@@ -388,6 +406,7 @@ userRouter.get("/user/feed", auth, async (req, res) => {
 
     res.json({
       data: finalFeed,
+      hasMore,
       quota: {
         dailyLimit: DAILY_SWIPE_LIMIT,
         remainingSwipes,

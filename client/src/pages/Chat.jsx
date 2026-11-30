@@ -483,6 +483,11 @@ const Chat = () => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [viewingPhotoUrl, setViewingPhotoUrl] = useState(null);
   const imageInputRef = useRef(null);
+  const imagePreviewUrlRef = useRef(null);
+
+  useEffect(() => {
+    imagePreviewUrlRef.current = imagePreviewUrl;
+  }, [imagePreviewUrl]);
 
   // Streaks & Vibe Meter State
   const [chatStreak, setChatStreak] = useState(0);
@@ -507,13 +512,18 @@ const Chat = () => {
     prevVibeScoreRef.current = vibeScore;
   }, [vibeScore]);
 
-  // Clean up audio tracks, timers & highlight on unmount
+  // Clean up audio tracks, timers, blob previews & highlight on unmount
   useEffect(() => {
     return () => {
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (audioStreamRef.current) {
         audioStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+      if (imagePreviewUrlRef.current) {
+        try {
+          URL.revokeObjectURL(imagePreviewUrlRef.current);
+        } catch (_e) {}
       }
     };
   }, []);
@@ -1122,18 +1132,7 @@ const Chat = () => {
 
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => {
-          if (prev >= 59) {
-            // Auto stop at 60 seconds limit to preserve high quality without socket lag
-            setTimeout(() => {
-              sendRecording();
-              setToastMessage("Voice note reached 60-second limit and was sent.");
-              setTimeout(() => setToastMessage(null), 3000);
-            }, 50);
-            return 60;
-          }
-          return prev + 1;
-        });
+        setRecordingSeconds((prev) => (prev >= 60 ? 60 : prev + 1));
       }, 1000);
     } catch (err) {
       console.error("Mic access error:", err);
@@ -1142,12 +1141,20 @@ const Chat = () => {
     }
   };
 
+  useEffect(() => {
+    if (isRecording && recordingSeconds >= 60) {
+      sendRecording();
+      setToastMessage("Voice note reached 60-second limit and was sent.");
+      setTimeout(() => setToastMessage(null), 3000);
+    }
+  }, [isRecording, recordingSeconds]);
+
   const cancelRecording = () => {
     if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
         mediaRecorderRef.current.stop();
-      } catch (e) {}
+      } catch (_e) {}
     }
     if (audioStreamRef.current) {
       audioStreamRef.current.getTracks().forEach((track) => track.stop());
@@ -1163,19 +1170,28 @@ const Chat = () => {
 
     const recordedDuration = recordingSeconds || 1;
 
-    mediaRecorderRef.current.onstop = () => {
-      const audioBlob = new Blob(audioChunksRef.current, {
-        type: mediaRecorderRef.current.mimeType || "audio/webm",
-      });
+    mediaRecorderRef.current.onstop = async () => {
+      const mime = mediaRecorderRef.current?.mimeType || "audio/webm";
+      const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : "webm";
+      const audioBlob = new Blob(audioChunksRef.current, { type: mime });
 
       if (audioStreamRef.current) {
         audioStreamRef.current.getTracks().forEach((track) => track.stop());
       }
 
-      const reader = new FileReader();
-      reader.readAsDataURL(audioBlob);
-      reader.onloadend = () => {
-        const base64Audio = reader.result;
+      try {
+        setToastMessage("Sending voice note...");
+        const formData = new FormData();
+        formData.append("audio", audioBlob, `voice-note.${ext}`);
+
+        const uploadRes = await axiosClient.post("/upload/chat-audio", formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+
+        const uploadedAudioUrl = uploadRes.data?.audioUrl;
+        if (!uploadedAudioUrl) {
+          throw new Error("Voice note URL missing from server response");
+        }
 
         const roomId = [loggedInUser._id.toString(), targetUserId.toString()].sort().join("_");
         socketRef.current?.emit("sendMessage", {
@@ -1184,7 +1200,7 @@ const Chat = () => {
           targetUserId,
           text: "🎤 Voice note",
           messageType: "audio",
-          audioUrl: base64Audio,
+          audioUrl: uploadedAudioUrl,
           audioDuration: recordedDuration,
           senderName: loggedInUser.firstName,
           senderPhoto: loggedInUser.photoUrl,
@@ -1197,17 +1213,23 @@ const Chat = () => {
             : null,
         });
 
+        setToastMessage(null);
         setReplyingTo(null);
+        setTimeout(() => scrollToBottom("smooth"), 50);
+      } catch (err) {
+        console.error("Voice note upload failed:", err);
+        setToastMessage(err.response?.data?.message || "Failed to send voice note.");
+        setTimeout(() => setToastMessage(null), 3500);
+      } finally {
         setIsRecording(false);
         setRecordingSeconds(0);
         audioChunksRef.current = [];
-        setTimeout(() => scrollToBottom("smooth"), 50);
-      };
+      }
     };
 
     try {
       mediaRecorderRef.current.stop();
-    } catch (e) {
+    } catch (_e) {
       cancelRecording();
     }
   };
@@ -1583,7 +1605,7 @@ const Chat = () => {
                   </span>
                 )}
                 {isBlockedByMe && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
                     Blocked
                   </span>
                 )}

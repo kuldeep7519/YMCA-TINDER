@@ -29,16 +29,14 @@ const parseCookies = (cookieHeader = "") =>
       .filter((kv) => kv.length === 2)
   );
 
-// Safe streak update helper
-const updateChatStreak = (chat) => {
+// Pure streak computation for atomic updates
+const computeNextStreak = (existingChat) => {
+  const now = new Date();
   try {
-    const now = new Date();
-    const last = chat.lastMessageDate ? new Date(chat.lastMessageDate) : null;
+    const last = existingChat?.lastMessageDate ? new Date(existingChat.lastMessageDate) : null;
 
     if (!last) {
-      chat.streak = 1;
-      chat.lastMessageDate = now;
-      return;
+      return { streak: 1, lastMessageDate: now };
     }
 
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -47,16 +45,15 @@ const updateChatStreak = (chat) => {
     const dayDiff = Math.round((startOfToday - startOfLast) / oneDayMs);
 
     if (dayDiff === 0) {
-      chat.lastMessageDate = now;
-    } else if (dayDiff === 1) {
-      chat.streak = (chat.streak || 0) + 1;
-      chat.lastMessageDate = now;
-    } else {
-      chat.streak = 1;
-      chat.lastMessageDate = now;
+      return { streak: existingChat.streak || 1, lastMessageDate: now };
     }
+    if (dayDiff === 1) {
+      return { streak: (existingChat.streak || 0) + 1, lastMessageDate: now };
+    }
+    return { streak: 1, lastMessageDate: now };
   } catch (err) {
     console.error("Streak calculation error (safe fallback):", err);
+    return { streak: existingChat?.streak || 1, lastMessageDate: now };
   }
 };
 
@@ -140,6 +137,12 @@ const initializeSocket = (server) => {
 
   const getOnlineSet = () => new Set(onlineUsers.values());
 
+  io.getOnlineUserIds = () => Array.from(getOnlineSet());
+
+  const sendOnlineUsersToAdminRoom = () => {
+    io.to("admin_support_room").emit("adminOnlineUsersList", Array.from(getOnlineSet()));
+  };
+
   // Privacy-preserving presence: only send each student the subset of their matched partners who are online
   const sendOnlineMatchesToUser = async (userId) => {
     try {
@@ -188,8 +191,18 @@ const initializeSocket = (server) => {
 
     // Join server-verified personal channel immediately on connect
     socket.join(authUserId);
+    const adminEmail = (process.env.ADMIN_EMAIL || "kuldeeprao9812@gmail.com").toLowerCase().trim();
+    const isAdminSocket =
+      socket.user?.role === "admin" || socket.user?.email?.toLowerCase().trim() === adminEmail;
+    if (isAdminSocket) {
+      socket.join("admin_support_room");
+    }
     onlineUsers.set(socket.id, authUserId);
     notifyPartnersPresenceChange(authUserId);
+    sendOnlineUsersToAdminRoom();
+    if (isAdminSocket) {
+      socket.emit("adminOnlineUsersList", Array.from(getOnlineSet()));
+    }
 
     // 1. Legacy no-op / presence sync (never trust client-supplied userId!)
     socket.on("registerUser", () => {
@@ -197,12 +210,19 @@ const initializeSocket = (server) => {
       socket.join(authUserId);
       onlineUsers.set(socket.id, authUserId);
       sendOnlineMatchesToUser(authUserId);
+      sendOnlineUsersToAdminRoom();
     });
 
     // Request active list of matched online users
     socket.on("getOnlineUsers", () => {
       if (!allowEvent()) return;
       sendOnlineMatchesToUser(authUserId);
+    });
+
+    // Admin-only full live presence sync (ignored for regular students)
+    socket.on("getAdminOnlineUsers", () => {
+      if (!isAdminSocket || !allowEvent()) return;
+      socket.emit("adminOnlineUsersList", Array.from(getOnlineSet()));
     });
 
     // 2. Join private Chat Room between two matched students
@@ -239,25 +259,21 @@ const initializeSocket = (server) => {
         const roomId = [authUserId, targetIdStr].sort().join("_");
         socket.join(roomId);
 
-        // Mark any unread messages from targetUser as read when joining chat
-        const chat = await Chat.findOne({
-          participants: { $all: [authUserId, targetIdStr] },
-        });
-
-        if (chat && chat.messages && chat.messages.length > 0) {
-          let hasUpdates = false;
-          chat.messages.forEach((msg) => {
-            const senderStr = (typeof msg.senderId === "object" ? msg.senderId?._id : msg.senderId)?.toString();
-            if (senderStr === targetIdStr && !msg.isRead) {
-              msg.isRead = true;
-              hasUpdates = true;
-            }
-          });
-
-          if (hasUpdates) {
-            await chat.save();
-            io.to(roomId).emit("messagesMarkedRead", { readerId: authUserId });
+        // Atomically mark unread messages from targetUser as read
+        const readResult = await Chat.updateOne(
+          { participants: { $all: [authUserId, targetIdStr] } },
+          { $set: { "messages.$[elem].isRead": true } },
+          {
+            arrayFilters: [
+              {
+                "elem.senderId": new mongoose.Types.ObjectId(targetIdStr),
+                "elem.isRead": { $ne: true },
+              },
+            ],
           }
+        );
+        if (readResult.modifiedCount > 0) {
+          io.to(roomId).emit("messagesMarkedRead", { readerId: authUserId });
         }
       } catch (err) {
         console.error("Socket error on joinChat:", err);
@@ -284,29 +300,26 @@ const initializeSocket = (server) => {
       socket.to(roomId).emit("userStoppedTyping", { userId: authUserId });
     });
 
-    // 4. Read Receipts (Mark messages as read/seen strictly for authenticated participant)
+    // 4. Read Receipts (Mark messages as read/seen atomically for authenticated participant)
     socket.on("markMessagesRead", async ({ targetUserId }) => {
       try {
         if (!allowEvent() || !targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) return;
         const targetIdStr = targetUserId.toString();
 
-        const chat = await Chat.findOne({
-          participants: { $all: [authUserId, targetIdStr] },
-        });
-
-        if (!chat || !chat.messages) return;
-
-        let hasUpdates = false;
-        chat.messages.forEach((msg) => {
-          const senderStr = (typeof msg.senderId === "object" ? msg.senderId?._id : msg.senderId)?.toString();
-          if (senderStr === targetIdStr && msg.isRead !== true) {
-            msg.isRead = true;
-            hasUpdates = true;
+        const readResult = await Chat.updateOne(
+          { participants: { $all: [authUserId, targetIdStr] } },
+          { $set: { "messages.$[elem].isRead": true } },
+          {
+            arrayFilters: [
+              {
+                "elem.senderId": new mongoose.Types.ObjectId(targetIdStr),
+                "elem.isRead": { $ne: true },
+              },
+            ],
           }
-        });
+        );
 
-        if (hasUpdates) {
-          await chat.save();
+        if (readResult.modifiedCount > 0) {
           const roomId = [authUserId, targetIdStr].sort().join("_");
           io.to(roomId).emit("messagesMarkedRead", { readerId: authUserId });
         }
@@ -378,20 +391,14 @@ const initializeSocket = (server) => {
 
         const roomId = [authUserId, targetIdStr].sort().join("_");
 
-        // Find existing chat or create a new one
-        let chat = await Chat.findOne({
+        // Fetch minimal streak metadata (avoids loading entire message history)
+        const existingChat = await Chat.findOne({
           participants: { $all: [authUserId, targetIdStr] },
-        });
+        })
+          .select("streak lastMessageDate")
+          .lean();
 
-        if (!chat) {
-          chat = new Chat({
-            participants: [authUserId, targetIdStr],
-            messages: [],
-          });
-        }
-
-        // Update chat streak safely
-        updateChatStreak(chat);
+        const { streak: nextStreak, lastMessageDate: streakDate } = computeNextStreak(existingChat);
 
         // Check if recipient (targetIdStr) has an active socket currently inside this chat room
         const roomSockets = io.sockets.adapter.rooms.get(roomId);
@@ -438,7 +445,9 @@ const initializeSocket = (server) => {
             ? Math.min(65, audioDuration)
             : 0;
 
+        const now = new Date();
         const newMessage = {
+          _id: new mongoose.Types.ObjectId(),
           senderId: authUserId,
           text: finalMessageText,
           messageType: finalMessageType,
@@ -448,12 +457,28 @@ const initializeSocket = (server) => {
           isRead: isRecipientInRoom,
           replyTo: safeReply,
           reactions: [],
+          createdAt: now,
+          updatedAt: now,
         };
 
-        chat.messages.push(newMessage);
-        await chat.save();
+        // Atomic push prevents Mongoose VersionError under concurrent chat bursts
+        const sortedParticipants = [authUserId, targetIdStr].sort();
+        const updatedChat = await Chat.findOneAndUpdate(
+          { participants: { $all: [authUserId, targetIdStr] } },
+          {
+            $setOnInsert: { participants: sortedParticipants },
+            $set: { streak: nextStreak, lastMessageDate: streakDate },
+            $push: { messages: newMessage },
+          },
+          {
+            upsert: true,
+            new: true,
+            runValidators: true,
+            projection: { streak: 1, messages: { $slice: -1 } },
+          }
+        );
 
-        const savedMsg = chat.messages[chat.messages.length - 1];
+        const savedMsg = updatedChat?.messages?.[updatedChat.messages.length - 1] || newMessage;
 
         const payload = {
           _id: savedMsg._id,
@@ -469,13 +494,13 @@ const initializeSocket = (server) => {
           replyTo: savedMsg.replyTo || null,
           reactions: savedMsg.reactions || [],
           isRead: isRecipientInRoom,
-          createdAt: savedMsg.createdAt,
-          streak: chat.streak,
+          createdAt: savedMsg.createdAt || now,
+          streak: updatedChat?.streak ?? nextStreak,
         };
 
         // Broadcast to the verified chat room
         io.to(roomId).emit("messageReceived", payload);
-        io.to(roomId).emit("streakUpdated", { streak: chat.streak });
+        io.to(roomId).emit("streakUpdated", { streak: payload.streak });
 
         // Push live alert to recipient's personal channel
         io.to(targetIdStr).emit("newNotification", payload);
@@ -484,77 +509,94 @@ const initializeSocket = (server) => {
       }
     });
 
-    // 6. Real-time Emoji Reactions (only participants may react; room derived on server)
+    // 6. Real-time Emoji Reactions (atomic per-message reaction update)
     socket.on("reactMessage", async ({ messageId, emoji }) => {
       try {
         if (!allowEvent() || !messageId || !mongoose.Types.ObjectId.isValid(messageId)) return;
         if (typeof emoji !== "string" || !emoji.trim() || emoji.length > 16) return;
 
+        const msgObjId = new mongoose.Types.ObjectId(messageId);
         const chat = await Chat.findOne({
           participants: authUserId,
-          "messages._id": messageId,
-        });
-        if (!chat) return;
+          "messages._id": msgObjId,
+        })
+          .select({ participants: 1, messages: { $elemMatch: { _id: msgObjId } } })
+          .lean();
 
-        const msg = chat.messages.id(messageId);
-        if (!msg) return;
+        if (!chat || !chat.messages?.length) return;
 
-        if (!msg.reactions) msg.reactions = [];
+        const currentReactions = Array.isArray(chat.messages[0].reactions)
+          ? chat.messages[0].reactions.map((r) => ({ ...r }))
+          : [];
         const cleanEmoji = emoji.trim();
 
-        const existingIndex = msg.reactions.findIndex(
-          (r) => r.userId.toString() === authUserId
+        const existingIndex = currentReactions.findIndex(
+          (r) => r.userId?.toString() === authUserId
         );
 
         if (existingIndex > -1) {
-          if (msg.reactions[existingIndex].emoji === cleanEmoji) {
-            msg.reactions.splice(existingIndex, 1);
+          if (currentReactions[existingIndex].emoji === cleanEmoji) {
+            currentReactions.splice(existingIndex, 1);
           } else {
-            msg.reactions[existingIndex].emoji = cleanEmoji;
+            currentReactions[existingIndex].emoji = cleanEmoji;
           }
         } else {
-          msg.reactions.push({ userId: authUserId, emoji: cleanEmoji });
+          currentReactions.push({ userId: new mongoose.Types.ObjectId(authUserId), emoji: cleanEmoji });
         }
 
-        await chat.save();
+        await Chat.updateOne(
+          { _id: chat._id, "messages._id": msgObjId },
+          { $set: { "messages.$.reactions": currentReactions } }
+        );
 
         const roomId = chat.participants.map((p) => p.toString()).sort().join("_");
         io.to(roomId).emit("messageReacted", {
           messageId,
-          reactions: msg.reactions,
+          reactions: currentReactions,
         });
       } catch (err) {
         console.error("Socket error on reactMessage:", err);
       }
     });
 
-    // 7. Unsend / Delete Message (strictly verified sender within participant chat)
+    // 7. Unsend / Delete Message (atomic $pull within participant chat)
     socket.on("unsendMessage", async ({ messageId }) => {
       try {
         if (!allowEvent() || !messageId || !mongoose.Types.ObjectId.isValid(messageId)) return;
 
+        const msgObjId = new mongoose.Types.ObjectId(messageId);
         const chat = await Chat.findOne({
           participants: authUserId,
-          "messages._id": messageId,
-        });
-        if (!chat) return;
+          "messages._id": msgObjId,
+        })
+          .select({ participants: 1, messages: { $elemMatch: { _id: msgObjId } } })
+          .lean();
 
-        const msg = chat.messages.id(messageId);
-        if (!msg) return;
+        if (!chat || !chat.messages?.length) return;
+        if (chat.messages[0].senderId?.toString() !== authUserId) return;
 
-        if (msg.senderId.toString() !== authUserId) return;
+        const pullResult = await Chat.updateOne(
+          { _id: chat._id },
+          {
+            $pull: {
+              messages: {
+                _id: msgObjId,
+                senderId: new mongoose.Types.ObjectId(authUserId),
+              },
+            },
+          }
+        );
 
-        chat.messages.pull(messageId);
-        await chat.save();
-
-        const roomId = chat.participants.map((p) => p.toString()).sort().join("_");
-        io.to(roomId).emit("messageUnsent", { messageId });
+        if (pullResult.modifiedCount > 0) {
+          const roomId = chat.participants.map((p) => p.toString()).sort().join("_");
+          io.to(roomId).emit("messageUnsent", { messageId });
+        }
       } catch (err) {
         console.error("Socket error on unsendMessage:", err);
       }
     });
 
-    // 8. Clear entire chat conversation (strictly verified participant & active match)
+    // 8. Clear entire chat conversation (atomic wipe)
     socket.on("clearChat", async ({ targetUserId }) => {
       try {
         if (!allowEvent() || !targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) return;
@@ -569,14 +611,10 @@ const initializeSocket = (server) => {
         });
         if (!isConnected) return;
 
-        const chat = await Chat.findOne({
-          participants: { $all: [authUserId, targetIdStr] },
-        });
-
-        if (chat) {
-          chat.messages = [];
-          await chat.save();
-        }
+        await Chat.updateOne(
+          { participants: { $all: [authUserId, targetIdStr] } },
+          { $set: { messages: [] } }
+        );
 
         const roomId = [authUserId, targetIdStr].sort().join("_");
         io.to(roomId).emit("chatCleared", { clearedBy: authUserId });
@@ -585,7 +623,7 @@ const initializeSocket = (server) => {
       }
     });
 
-    // 9. Real-time Chat Theme Change (strictly verified match, non-blocked, valid theme enum)
+    // 9. Real-time Chat Theme Change (atomic upsert)
     socket.on("changeTheme", async ({ targetUserId, theme }) => {
       try {
         if (!allowEvent() || !targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) return;
@@ -601,14 +639,15 @@ const initializeSocket = (server) => {
         });
         if (!isConnected) return;
 
-        const chat = await Chat.findOne({
-          participants: { $all: [authUserId, targetIdStr] },
-        });
-
-        if (chat) {
-          chat.theme = theme;
-          await chat.save();
-        }
+        const sortedParticipants = [authUserId, targetIdStr].sort();
+        await Chat.findOneAndUpdate(
+          { participants: { $all: [authUserId, targetIdStr] } },
+          {
+            $setOnInsert: { participants: sortedParticipants, messages: [] },
+            $set: { theme },
+          },
+          { upsert: true, new: true }
+        );
 
         const roomId = [authUserId, targetIdStr].sort().join("_");
         io.to(roomId).emit("themeChanged", {
@@ -624,6 +663,7 @@ const initializeSocket = (server) => {
       if (onlineUsers.has(socket.id)) {
         onlineUsers.delete(socket.id);
         notifyPartnersPresenceChange(authUserId);
+        sendOnlineUsersToAdminRoom();
       }
     });
   });

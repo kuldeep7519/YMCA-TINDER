@@ -24,3 +24,7 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# Private business strategy & pitch collateral (kept locally only)
+strategy.html
+YMCA_Match_Growth_and_Monetization_Masterplan.pdf

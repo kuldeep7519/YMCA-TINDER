@@ -9,6 +9,10 @@ import connectionModel from "../models/connectionModel.js";
 import Chat from "../models/chatModel.js";
 import Block from "../models/blockModel.js";
 import OTP from "../models/otpModel.js";
+import Notification, { ALLOWED_NOTIFICATION_TYPES } from "../models/notificationModel.js";
+import SupportThread from "../models/supportModel.js";
+import { sanitizeNotificationLink, sendBulkNotifications } from "../utils/notify.js";
+import { deleteCloudOrLocalAsset } from "../utils/uploader.js";
 
 const adminRouter = express.Router();
 
@@ -49,6 +53,7 @@ adminRouter.get("/admin/stats", adminAuth, async (req, res) => {
       dismissedReports,
       totalUsers,
       bannedUsers,
+      unreadSupportThreads,
     ] = await Promise.all([
       Report.countDocuments(),
       Report.countDocuments({ status: "pending" }),
@@ -56,7 +61,11 @@ adminRouter.get("/admin/stats", adminAuth, async (req, res) => {
       Report.countDocuments({ status: "dismissed" }),
       User.countDocuments(),
       User.countDocuments({ isBanned: true }),
+      SupportThread.countDocuments({ unreadForAdmin: { $gt: 0 } }),
     ]);
+
+    const io = req.app.get("io");
+    const onlineUsersCount = io?.getOnlineUserIds ? io.getOnlineUserIds().length : 0;
 
     res.status(200).json({
       success: true,
@@ -67,6 +76,8 @@ adminRouter.get("/admin/stats", adminAuth, async (req, res) => {
         dismissedReports,
         totalUsers,
         bannedUsers,
+        unreadSupportThreads,
+        onlineUsersCount,
       },
     });
   } catch (err) {
@@ -227,10 +238,16 @@ adminRouter.delete("/admin/user/:userId", adminAuth, async (req, res) => {
       Report.deleteMany({
         $or: [{ reporterId: userId }, { reportedUserId: userId }],
       }),
+      Notification.deleteMany({ userId }),
+      SupportThread.deleteMany({ userId }),
     ]);
 
     const io = req.app.get("io");
     if (io) io.in(userId.toString()).disconnectSockets(true);
+
+    if (user.photoUrl) {
+      void deleteCloudOrLocalAsset(user.photoUrl);
+    }
 
     res.status(200).json({
       success: true,
@@ -241,14 +258,23 @@ adminRouter.delete("/admin/user/:userId", adminAuth, async (req, res) => {
   }
 });
 
-// GET /admin/users - Search or view students (including banned)
+// GET /admin/users - Search or view students (including banned & live active status)
 adminRouter.get("/admin/users", adminAuth, async (req, res) => {
   try {
-    const { search, bannedOnly } = req.query;
+    const { search, bannedOnly, onlineOnly } = req.query;
+    const io = req.app.get("io");
+    const onlineUserIds = io?.getOnlineUserIds ? io.getOnlineUserIds() : [];
+    const onlineSet = new Set(onlineUserIds.map((id) => id.toString()));
+
     const filter = {};
 
     if (bannedOnly === "true") {
       filter.isBanned = true;
+    }
+
+    if (onlineOnly === "true") {
+      const validOnlineIds = onlineUserIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+      filter._id = { $in: validOnlineIds };
     }
 
     if (search && typeof search === "string" && search.trim()) {
@@ -264,11 +290,217 @@ adminRouter.get("/admin/users", adminAuth, async (req, res) => {
     const users = await User.find(filter)
       .select("firstName lastName email photoUrl branch year gender age role isBanned banReason createdAt")
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(200)
+      .lean();
 
-    res.status(200).json({ success: true, data: users });
+    const enrichedUsers = users
+      .map((u) => ({
+        ...u,
+        isOnline: onlineSet.has(u._id.toString()),
+      }))
+      .sort((a, b) => Number(b.isOnline) - Number(a.isOnline));
+
+    res.status(200).json({
+      success: true,
+      data: enrichedUsers,
+      onlineUserIds,
+    });
   } catch (err) {
     res.status(500).json({ message: "Error loading users: " + err.message });
+  }
+});
+
+// POST /admin/notifications/send - Send targeted or broadcast notification to YMCA students
+adminRouter.post("/admin/notifications/send", adminAuth, async (req, res) => {
+  try {
+    const {
+      targetType = "all",
+      targetUserId,
+      targetBranch,
+      targetYear,
+      title,
+      message,
+      type = "announcement",
+      link = "",
+      senderLabel = "YMCA Match HQ",
+    } = req.body || {};
+
+    if (!title || typeof title !== "string" || !title.trim()) {
+      return res.status(400).json({ success: false, message: "Notification title is required" });
+    }
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ success: false, message: "Notification message is required" });
+    }
+    if (!ALLOWED_NOTIFICATION_TYPES.includes(type)) {
+      return res.status(400).json({ success: false, message: "Invalid notification category" });
+    }
+
+    const rawLink = typeof link === "string" ? link.trim() : "";
+    const safeLink = sanitizeNotificationLink(rawLink);
+    if (rawLink && !safeLink) {
+      return res.status(400).json({
+        success: false,
+        message: "Action link must be an internal path starting with / (e.g. /matches or /profile)",
+      });
+    }
+
+    let userIds = [];
+    let audienceLabel = "All Active Students";
+
+    if (targetType === "single") {
+      if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+        return res.status(400).json({ success: false, message: "Valid target student ID is required" });
+      }
+      const targetUser = await User.findById(targetUserId).select("_id firstName lastName email");
+      if (!targetUser) {
+        return res.status(404).json({ success: false, message: "Selected student not found" });
+      }
+      userIds = [targetUser._id];
+      audienceLabel = `${targetUser.firstName} ${targetUser.lastName || ""}`.trim();
+    } else if (targetType === "branch") {
+      if (!targetBranch || typeof targetBranch !== "string" || !targetBranch.trim()) {
+        return res.status(400).json({ success: false, message: "Please select a department/branch" });
+      }
+      const students = await User.find({
+        branch: targetBranch.trim(),
+        isBanned: { $ne: true },
+      })
+        .select("_id")
+        .lean();
+      userIds = students.map((s) => s._id);
+      audienceLabel = targetBranch.trim();
+    } else if (targetType === "year") {
+      if (!targetYear || typeof targetYear !== "string" || !targetYear.trim()) {
+        return res.status(400).json({ success: false, message: "Please select an academic year" });
+      }
+      const students = await User.find({
+        year: targetYear.trim(),
+        isBanned: { $ne: true },
+      })
+        .select("_id")
+        .lean();
+      userIds = students.map((s) => s._id);
+      audienceLabel = targetYear.trim();
+    } else if (targetType === "all") {
+      const students = await User.find({ isBanned: { $ne: true } }).select("_id").lean();
+      userIds = students.map((s) => s._id);
+      audienceLabel = "All Active Students";
+    } else {
+      return res.status(400).json({ success: false, message: "Invalid target audience type" });
+    }
+
+    if (userIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `No matching students found for "${audienceLabel}".`,
+      });
+    }
+
+    const broadcastId = crypto.randomUUID();
+    const io = req.app.get("io");
+
+    const sentCount = await sendBulkNotifications({
+      io,
+      userIds,
+      title,
+      message,
+      type,
+      link: safeLink,
+      senderLabel,
+      broadcastId,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Notification delivered to ${sentCount} student${sentCount === 1 ? "" : "s"} (${audienceLabel})!`,
+      sentCount,
+      broadcastId,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: "Failed to send notification: " + err.message });
+  }
+});
+
+// GET /admin/notifications/history - List recent admin-sent notifications with read tracking
+adminRouter.get("/admin/notifications/history", adminAuth, async (req, res) => {
+  try {
+    const history = await Notification.aggregate([
+      { $match: { broadcastId: { $ne: null } } },
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: "$broadcastId",
+          title: { $first: "$title" },
+          message: { $first: "$message" },
+          type: { $first: "$type" },
+          link: { $first: "$link" },
+          senderLabel: { $first: "$senderLabel" },
+          createdAt: { $first: "$createdAt" },
+          recipientCount: { $sum: 1 },
+          readCount: { $sum: { $cond: ["$isRead", 1, 0] } },
+          singleUserId: { $first: "$userId" },
+        },
+      },
+      { $sort: { createdAt: -1 } },
+      { $limit: 30 },
+    ]);
+
+    // Enrich 1-to-1 notifications with recipient student name for admin clarity
+    const singleIds = history.filter((h) => h.recipientCount === 1).map((h) => h.singleUserId);
+    const singleUsers =
+      singleIds.length > 0
+        ? await User.find({ _id: { $in: singleIds } })
+            .select("firstName lastName email")
+            .lean()
+        : [];
+    const userMap = new Map(singleUsers.map((u) => [u._id.toString(), u]));
+
+    const formatted = history.map((h) => {
+      const recipient =
+        h.recipientCount === 1 ? userMap.get(h.singleUserId?.toString()) || null : null;
+      return {
+        broadcastId: h._id,
+        title: h.title,
+        message: h.message,
+        type: h.type,
+        link: h.link,
+        senderLabel: h.senderLabel,
+        createdAt: h.createdAt,
+        recipientCount: h.recipientCount,
+        readCount: h.readCount,
+        recipientName: recipient
+          ? `${recipient.firstName} ${recipient.lastName || ""}`.trim()
+          : null,
+      };
+    });
+
+    res.status(200).json({ success: true, data: formatted });
+  } catch (err) {
+    res.status(500).json({ success: false, message: "Error loading notification history: " + err.message });
+  }
+});
+
+// DELETE /admin/notifications/broadcast/:broadcastId - Recall/delete a sent notification from all inboxes
+adminRouter.delete("/admin/notifications/broadcast/:broadcastId", adminAuth, async (req, res) => {
+  try {
+    const { broadcastId } = req.params;
+    if (!broadcastId || typeof broadcastId !== "string" || broadcastId.length > 100) {
+      return res.status(400).json({ success: false, message: "Invalid broadcast ID" });
+    }
+
+    const result = await Notification.deleteMany({ broadcastId });
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("notificationRecalled", { broadcastId });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Recalled notification from ${result.deletedCount} inbox${result.deletedCount === 1 ? "" : "es"}.`,
+      deletedCount: result.deletedCount,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: "Error recalling notification: " + err.message });
   }
 });
 

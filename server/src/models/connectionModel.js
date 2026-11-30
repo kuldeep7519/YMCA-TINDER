@@ -21,8 +21,10 @@ const ConnectionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Compound index to quickly find connections between two users
+// Compound indexes for fast forward/reverse connection & request queries
 ConnectionSchema.index({ fromuserid: 1, touserid: 1 });
+ConnectionSchema.index({ touserid: 1, status: 1 });
+ConnectionSchema.index({ fromuserid: 1, status: 1 });
 
 const connectionModel = mongoose.model("connectionModel", ConnectionSchema);
 export default connectionModel;

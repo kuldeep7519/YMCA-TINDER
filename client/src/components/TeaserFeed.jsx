@@ -556,7 +556,7 @@ const TeaserFeed = () => {
                 <button
                   type="button"
                   onClick={() => handleAction("pass")}
-                  className="w-13 h-13 rounded-full bg-white/10 hover:bg-rose-500/20 border border-white/15 hover:border-rose-500/40 text-slate-300 hover:text-rose-400 flex items-center justify-center transition-all hover:scale-115 active:scale-95 shadow-lg group/btn"
+                  className="w-12 h-12 rounded-full bg-white/10 hover:bg-rose-500/20 border border-white/15 hover:border-rose-500/40 text-slate-300 hover:text-rose-400 flex items-center justify-center transition-all hover:scale-110 active:scale-95 shadow-lg group/btn"
                   title="Pass"
                 >
                   <X className="w-6 h-6 group-hover/btn:rotate-90 transition-transform" />
@@ -566,7 +566,7 @@ const TeaserFeed = () => {
                 <button
                   type="button"
                   onClick={() => handleAction("superlike")}
-                  className="w-11 h-11 rounded-full bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-400 flex items-center justify-center transition-all hover:scale-115 active:scale-95 shadow-lg group/btn"
+                  className="w-11 h-11 rounded-full bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-400 flex items-center justify-center transition-all hover:scale-110 active:scale-95 shadow-lg group/btn"
                   title="Super Like / Secret Crush"
                 >
                   <Star className="w-5 h-5 group-hover/btn:scale-125 transition-transform" />
@@ -576,7 +576,7 @@ const TeaserFeed = () => {
                 <button
                   type="button"
                   onClick={() => handleAction("like")}
-                  className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#EC4899] to-[#8B5CF6] text-white flex items-center justify-center transition-all hover:scale-115 active:scale-95 shadow-xl shadow-pink-500/30 group/btn"
+                  className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#EC4899] to-[#8B5CF6] text-white flex items-center justify-center transition-all hover:scale-110 active:scale-95 shadow-xl shadow-pink-500/30 group/btn"
                   title="Swipe Right / Like"
                 >
                   <Heart className="w-7 h-7 fill-white group-hover/btn:scale-125 transition-transform" />

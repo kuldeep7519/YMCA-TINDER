@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { sendVerificationEmail } from "../utils/mailer.js";
 import { otpSendLimiter, authActionLimiter } from "../middleware/rateLimiters.js";
+import { isTrustedPhotoUrl } from "../utils/uploader.js";
 
 const authRouter = express.Router();
 
@@ -25,7 +26,7 @@ export const getCookieOptions = (req) => {
   };
 };
 
-const signAuthToken = (user) =>
+export const signAuthToken = (user) =>
   jwt.sign(
     { _id: user._id, tokenVersion: user.tokenVersion ?? 0 },
     process.env.JWT_SECRET,
@@ -52,7 +53,7 @@ const sanitizeUserPayload = (user) => ({
   isEmailVerified: user.isEmailVerified,
 });
 
-const validateStrongPassword = (password) => {
+export const validateStrongPassword = (password) => {
   if (typeof password !== "string" || password.length < 8 || password.length > 72) {
     return "Password must be between 8 and 72 characters long.";
   }
@@ -255,9 +256,16 @@ authRouter.post("/signup", authActionLimiter, async (req, res) => {
       otp,
     } = req.body;
 
-    if (!photoUrl || typeof photoUrl !== "string" || !photoUrl.trim() || photoUrl.startsWith("blob:") || !/^https?:\/\//i.test(photoUrl)) {
+    if (!isTrustedPhotoUrl(photoUrl)) {
       return res.status(400).json({
-        message: "Profile photo is compulsory! Please upload a valid photo of yourself.",
+        message: "Profile photo is compulsory and must be uploaded directly through YMCA Match.",
+      });
+    }
+
+    const parsedAge = Number(age);
+    if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 60) {
+      return res.status(400).json({
+        message: "Age must be a whole number between 18 and 60.",
       });
     }
 
@@ -286,7 +294,7 @@ authRouter.post("/signup", authActionLimiter, async (req, res) => {
     const user = new User({
       firstName,
       lastName,
-      age: Number(age) || 20,
+      age: parsedAge,
       gender,
       branch,
       interest: Array.isArray(interest) ? interest.slice(0, 20) : [],
@@ -374,20 +382,14 @@ authRouter.post("/forgot-password/send-otp", otpSendLimiter, async (req, res) =>
 
     const normalizedEmail = normalizeStudentEmail(email);
 
-    // Check if account exists
+    // Check if account exists — respond generically to prevent account enumeration
     const existingUser = await User.findOne({
       $or: [{ email: normalizedEmail }, { email: email.toLowerCase().trim() }],
     });
-    if (!existingUser) {
-      return res.status(404).json({
-        message: "No registered account found with this email. Please check spelling or create a new account.",
-      });
-    }
-
-    // Check if account has been banned
-    if (existingUser.isBanned) {
-      return res.status(403).json({
-        message: "This account has been suspended for violating campus guidelines. Password reset is disabled.",
+    if (!existingUser || existingUser.isBanned) {
+      return res.status(200).json({
+        success: true,
+        message: "If an active account exists with this email, a password reset code has been sent.",
       });
     }
 

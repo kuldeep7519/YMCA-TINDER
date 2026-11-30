@@ -13,6 +13,8 @@ import userRouter from "./routes/userRoutes.js";
 import chatRouter from "./routes/chatRoutes.js";
 import uploadRouter from "./routes/uploadRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
+import notificationRouter from "./routes/notificationRoutes.js";
+import supportRouter from "./routes/supportRoutes.js";
 import initializeSocket from "./utils/socket.js";
 import { apiLimiter } from "./middleware/rateLimiters.js";
 
@@ -70,7 +72,9 @@ app.use(
       if (!origin || allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      return callback(new Error("CORS policy: Origin not allowed"), false);
+      const corsErr = new Error("CORS policy: Origin not allowed");
+      corsErr.status = 403;
+      return callback(corsErr, false);
     },
     credentials: true,
   })
@@ -103,28 +107,56 @@ const mountRoutes = (basePath = "") => {
   app.use(basePath, chatRouter);
   app.use(basePath, uploadRouter);
   app.use(basePath, adminRouter);
+  app.use(basePath, notificationRouter);
+  app.use(basePath, supportRouter);
 };
 
 mountRoutes("");
 mountRoutes("/api");
 
-// Bulletproof Crash Guards - prevents the server process from crashing on unhandled errors
+// Global JSON error handler (prevents HTML stack trace / path disclosure)
+app.use((err, _req, res, _next) => {
+  const status = err?.status || err?.statusCode || 500;
+  const message = status >= 500 ? "Internal server error" : err?.message || "Request rejected";
+  res.status(status).json({ success: false, message });
+});
+
+// Process crash & graceful shutdown guards for PM2 supervision
 process.on("unhandledRejection", (reason, promise) => {
   console.error("⚠️ Unhandled Rejection at:", promise, "reason:", reason);
 });
 
 process.on("uncaughtException", (err) => {
-  console.error("⚠️ Uncaught Exception caught by guard:", err);
+  console.error("🔥 Fatal Uncaught Exception — exiting for clean PM2 restart:", err);
+  process.exit(1);
 });
 
 // Connect DB first, then start HTTP + Socket.io server
 const PORT = process.env.PORT || 7777;
+let activeHttpServer = null;
+
+const gracefulShutdown = (signal) => {
+  console.log(`🛑 Received ${signal}. Shutting down YMCA Match server cleanly...`);
+  if (activeHttpServer) {
+    activeHttpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  } else {
+    process.exit(0);
+  }
+};
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+
 connectDB()
   .then(() => {
-    server.listen(PORT, () => {
+    activeHttpServer = server.listen(PORT, () => {
       console.log(`🚀 Server listening on port ${PORT}`);
     });
   })
   .catch((err) => {
     console.error("❌ Database connection failed:", err.message);
+    process.exit(1);
   });

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ShieldAlert, AlertTriangle, X, Check } from "lucide-react";
+import { ShieldAlert, X } from "lucide-react";
 import axiosClient from "../utils/axiosClient";
 
 const REPORT_REASONS = [

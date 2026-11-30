@@ -23,11 +23,11 @@ const adminAuth = async (req, res, next) => {
       return res.status(401).json({ message: "Admin session expired or unauthorized." });
     }
 
-    // 3. Strict identity check: Only primary founder account is allowed
+    // 3. Strict unified admin identity check
+    const adminEmail = (process.env.ADMIN_EMAIL || "kuldeeprao9812@gmail.com").toLowerCase().trim();
     const isAuthorized =
       user.role === "admin" ||
-      user.email === "kuldeeprao9812@gmail.com" ||
-      user.email === process.env.EMAIL_USER;
+      user.email?.toLowerCase().trim() === adminEmail;
 
     if (!isAuthorized) {
       return res.status(403).json({

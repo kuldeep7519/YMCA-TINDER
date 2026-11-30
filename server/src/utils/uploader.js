@@ -19,6 +19,102 @@ const ALLOWED_IMAGE_MIMES = new Set([
 
 const ALLOWED_IMAGE_EXTS = /\.(jpeg|jpg|png|webp|gif|heic|heif)$/i;
 
+const ALLOWED_AUDIO_MIMES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/x-wav",
+]);
+
+const ALLOWED_AUDIO_EXTS = /\.(webm|mp4|m4a|ogg|mp3|wav)$/i;
+
+/**
+ * Verifies that a supplied photo URL points strictly to Cloudinary or YMCA Match's own /uploads path.
+ * Blocks third-party IP logger / tracking pixel URLs submitted directly to signup or profile edit.
+ */
+export const isTrustedPhotoUrl = (rawUrl) => {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("blob:")) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "res.cloudinary.com") {
+      if (process.env.CLOUDINARY_CLOUD_NAME) {
+        return parsed.pathname.startsWith(`/${process.env.CLOUDINARY_CLOUD_NAME}/`);
+      }
+      return true;
+    }
+    const allowedLocalHosts = ["ymcamatch.in", "www.ymcamatch.in", "localhost", "127.0.0.1"];
+    if (allowedLocalHosts.includes(host) && /^\/(?:api\/)?uploads\/[a-zA-Z0-9._-]+$/.test(parsed.pathname)) {
+      return true;
+    }
+    if (process.env.BACKEND_URL) {
+      const backendHost = new URL(process.env.BACKEND_URL).hostname.toLowerCase();
+      if (host === backendHost && /^\/(?:api\/)?uploads\/[a-zA-Z0-9._-]+$/.test(parsed.pathname)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Best-effort cleanup of replaced or deleted profile/chat media in Cloudinary or local /uploads.
+ */
+export const deleteCloudOrLocalAsset = async (assetUrl) => {
+  try {
+    if (!assetUrl || typeof assetUrl !== "string") return;
+    const parsed = new URL(assetUrl);
+
+    if (
+      parsed.hostname.toLowerCase() === "res.cloudinary.com" &&
+      process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+    ) {
+      const uploadIdx = parsed.pathname.indexOf("/upload/");
+      if (uploadIdx > -1) {
+        const afterUpload = parsed.pathname.slice(uploadIdx + "/upload/".length);
+        const parts = afterUpload.split("/").filter(Boolean);
+        // Strip optional version segment (v123456)
+        const withoutVersion = /^v\d+$/.test(parts[0]) ? parts.slice(1) : parts;
+        const publicIdWithExt = withoutVersion.join("/");
+        const publicId = publicIdWithExt.replace(/\.[^/.]+$/, "");
+        if (publicId) {
+          cloudinary.config({
+            cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+            api_key: process.env.CLOUDINARY_API_KEY,
+            api_secret: process.env.CLOUDINARY_API_SECRET,
+          });
+          const isVideo = parsed.pathname.includes("/video/");
+          await cloudinary.uploader.destroy(publicId, {
+            resource_type: isVideo ? "video" : "image",
+          });
+        }
+      }
+      return;
+    }
+
+    const uploadsMatch = parsed.pathname.match(/\/uploads\/([a-zA-Z0-9._-]+)$/);
+    if (uploadsMatch && uploadsMatch[1]) {
+      const safeFilename = path.basename(uploadsMatch[1]);
+      const localPath = path.join(path.resolve("public/uploads"), safeFilename);
+      if (fs.existsSync(localPath)) {
+        await fs.promises.unlink(localPath);
+      }
+    }
+  } catch {
+    // Non-fatal best-effort asset cleanup
+  }
+};
+
 // Verify binary magic bytes to stop SVG/HTML/executable files disguised with image MIME types
 export const hasValidImageMagicBytes = (buf) => {
   if (!buf || buf.length < 12) return false;
@@ -51,18 +147,23 @@ export const upload = multer({
   },
 });
 
-// Resilient uploader: Uses Cloudinary if configured; otherwise saves locally to /public/uploads
-export const uploadToCloudOrLocal = async (fileBuffer, originalname, req) => {
-  if (!hasValidImageMagicBytes(fileBuffer)) {
-    throw new Error("Invalid or corrupted image file signature.");
-  }
-
-  const isCloudinaryConfigured =
+const isCloudinaryConfigured = () =>
+  Boolean(
     process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET;
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+  );
 
-  if (isCloudinaryConfigured) {
+const uploadBufferToCloudOrLocal = async ({
+  fileBuffer,
+  originalname,
+  req,
+  cloudinaryOptions,
+  localPrefix,
+  validExtRegex,
+  defaultExt,
+}) => {
+  if (isCloudinaryConfigured()) {
     cloudinary.config({
       cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
       api_key: process.env.CLOUDINARY_API_KEY,
@@ -71,12 +172,7 @@ export const uploadToCloudOrLocal = async (fileBuffer, originalname, req) => {
 
     return new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
-        {
-          folder: "ymca-tinder-profiles",
-          transformation: [
-            { width: 800, height: 1000, crop: "fill", gravity: "face" },
-          ],
-        },
+        cloudinaryOptions,
         (error, result) => {
           if (error) return reject(error);
           resolve(result.secure_url);
@@ -84,23 +180,42 @@ export const uploadToCloudOrLocal = async (fileBuffer, originalname, req) => {
       );
       stream.end(fileBuffer);
     });
-  } else {
-    // Local storage fallback
-    const uploadsDir = path.resolve("public/uploads");
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
-
-    const rawExt = path.extname(originalname || "").toLowerCase();
-    const cleanExt = ALLOWED_IMAGE_EXTS.test(rawExt) ? rawExt : ".jpg";
-    const filename = `student-${Date.now()}-${crypto.randomUUID()}${cleanExt}`;
-    const filePath = path.join(uploadsDir, filename);
-
-    await fs.promises.writeFile(filePath, fileBuffer);
-
-    const safeBaseUrl = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
-    return `${safeBaseUrl}/uploads/${filename}`;
   }
+
+  const uploadsDir = path.resolve("public/uploads");
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  const rawExt = path.extname(originalname || "").toLowerCase();
+  const cleanExt = validExtRegex.test(rawExt) ? rawExt : defaultExt;
+  const filename = `${localPrefix}-${Date.now()}-${crypto.randomUUID()}${cleanExt}`;
+  const filePath = path.join(uploadsDir, filename);
+
+  await fs.promises.writeFile(filePath, fileBuffer);
+
+  const safeBaseUrl = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
+  return `${safeBaseUrl}/uploads/${filename}`;
+};
+
+// Resilient uploader: Uses Cloudinary if configured; otherwise saves locally to /public/uploads
+export const uploadToCloudOrLocal = async (fileBuffer, originalname, req) => {
+  if (!hasValidImageMagicBytes(fileBuffer)) {
+    throw new Error("Invalid or corrupted image file signature.");
+  }
+
+  return uploadBufferToCloudOrLocal({
+    fileBuffer,
+    originalname,
+    req,
+    cloudinaryOptions: {
+      folder: "ymca-tinder-profiles",
+      transformation: [{ width: 800, height: 1000, crop: "fill", gravity: "face" }],
+    },
+    localPrefix: "student",
+    validExtRegex: ALLOWED_IMAGE_EXTS,
+    defaultExt: ".jpg",
+  });
 };
 
 // Dedicated chat image uploader (Preserves aspect ratio, no face cropping, handles memes/photos)
@@ -109,48 +224,50 @@ export const uploadChatImage = async (fileBuffer, originalname, req) => {
     throw new Error("Invalid or corrupted image file signature.");
   }
 
-  const isCloudinaryConfigured =
-    process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET;
+  return uploadBufferToCloudOrLocal({
+    fileBuffer,
+    originalname,
+    req,
+    cloudinaryOptions: {
+      folder: "ymca-chat-photos",
+      transformation: [{ width: 1400, crop: "limit", quality: "auto" }],
+    },
+    localPrefix: "chat",
+    validExtRegex: ALLOWED_IMAGE_EXTS,
+    defaultExt: ".jpg",
+  });
+};
 
-  if (isCloudinaryConfigured) {
-    cloudinary.config({
-      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-      api_key: process.env.CLOUDINARY_API_KEY,
-      api_secret: process.env.CLOUDINARY_API_SECRET,
-    });
+export const uploadAudio = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const baseMime = (file.mimetype || "").split(";")[0].trim().toLowerCase();
+    const extname = path.extname(file.originalname || "").toLowerCase();
 
-    return new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream(
-        {
-          folder: "ymca-chat-photos",
-          transformation: [
-            { width: 1400, crop: "limit", quality: "auto" },
-          ],
-        },
-        (error, result) => {
-          if (error) return reject(error);
-          resolve(result.secure_url);
-        }
-      );
-      stream.end(fileBuffer);
-    });
-  } else {
-    // Local storage fallback
-    const uploadsDir = path.resolve("public/uploads");
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
+    if (ALLOWED_AUDIO_MIMES.has(baseMime) || (!baseMime && ALLOWED_AUDIO_EXTS.test(extname))) {
+      return cb(null, true);
     }
+    cb(new Error("Only audio recordings (WEBM, MP4, OGG, MP3, WAV) are allowed."));
+  },
+});
 
-    const rawExt = path.extname(originalname || "").toLowerCase();
-    const cleanExt = ALLOWED_IMAGE_EXTS.test(rawExt) ? rawExt : ".jpg";
-    const filename = `chat-${Date.now()}-${crypto.randomUUID()}${cleanExt}`;
-    const filePath = path.join(uploadsDir, filename);
-
-    await fs.promises.writeFile(filePath, fileBuffer);
-
-    const safeBaseUrl = process.env.BACKEND_URL || `${req.protocol}://${req.get("host")}`;
-    return `${safeBaseUrl}/uploads/${filename}`;
+// Dedicated voice note uploader (prevents 16MB MongoDB BSON overflow)
+export const uploadChatAudio = async (fileBuffer, originalname, req) => {
+  if (!fileBuffer || fileBuffer.length < 16) {
+    throw new Error("Invalid or empty audio recording.");
   }
+
+  return uploadBufferToCloudOrLocal({
+    fileBuffer,
+    originalname,
+    req,
+    cloudinaryOptions: {
+      folder: "ymca-chat-audio",
+      resource_type: "video",
+    },
+    localPrefix: "voice",
+    validExtRegex: ALLOWED_AUDIO_EXTS,
+    defaultExt: ".webm",
+  });
 };

@@ -1,7 +1,10 @@
-import mongoose from "mongoose"
-const connectDB=async()=>{
-    
-    await mongoose.connect(process.env.DATABASE_URL)
-    console.log("connecion succesfull to the database")
-}
+import mongoose from "mongoose";
+
+const connectDB = async () => {
+  await mongoose.connect(process.env.DATABASE_URL, {
+    serverSelectionTimeoutMS: 10000,
+  });
+  console.log("Connection successful to the database");
+};
+
 export default connectDB;

@@ -66,36 +66,36 @@ chatRouter.get("/chat/:targetUserId", auth, async (req, res) => {
       blockedUserId: loggedInUserId,
     });
 
-    // Find chat conversation
-    let chat = await Chat.findOne({
-      participants: { $all: [loggedInUserId, targetUserId] },
-    });
+    // Atomically mark unread messages from targetUser as read without loading the entire chat
+    const readResult = await Chat.updateOne(
+      { participants: { $all: [loggedInUserId, targetUserId] } },
+      { $set: { "messages.$[elem].isRead": true } },
+      {
+        arrayFilters: [
+          {
+            "elem.senderId": new mongoose.Types.ObjectId(targetUserId),
+            "elem.isRead": { $ne: true },
+          },
+        ],
+      }
+    );
 
-    if (chat && chat.messages && chat.messages.length > 0) {
-      let hasUnread = false;
-      chat.messages.forEach((msg) => {
-        const senderStr = (typeof msg.senderId === "object" ? msg.senderId?._id : msg.senderId)?.toString();
-        if (senderStr === targetUserId.toString() && !msg.isRead) {
-          msg.isRead = true;
-          hasUnread = true;
-        }
-      });
-      if (hasUnread) {
-        await chat.save();
-        const roomId = [loggedInUserId.toString(), targetUserId.toString()].sort().join("_");
-        const io = req.app.get("io");
-        if (io) {
-          io.to(roomId).emit("messagesMarkedRead", { readerId: loggedInUserId.toString() });
-        }
+    if (readResult.modifiedCount > 0) {
+      const roomId = [loggedInUserId.toString(), targetUserId.toString()].sort().join("_");
+      const io = req.app.get("io");
+      if (io) {
+        io.to(roomId).emit("messagesMarkedRead", { readerId: loggedInUserId.toString() });
       }
     }
 
-    if (chat) {
-      await chat.populate({
-        path: "messages.senderId",
-        select: "firstName lastName photoUrl",
-      });
-    }
+    // Fetch latest bounded slice of chat history cleanly
+    const chat = await Chat.findOne(
+      { participants: { $all: [loggedInUserId, targetUserId] } },
+      { theme: 1, streak: 1, participants: 1, messages: { $slice: -200 } }
+    ).populate({
+      path: "messages.senderId",
+      select: "firstName lastName photoUrl",
+    });
 
     res.status(200).json({
       messages: chat ? chat.messages : [],
@@ -110,55 +110,60 @@ chatRouter.get("/chat/:targetUserId", auth, async (req, res) => {
   }
 });
 
-// POST /chat/react - React to a message (only participants may react)
+// POST /chat/react - React to a message atomically (only participants may react)
 chatRouter.post("/chat/react", auth, async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
+    const loggedInUserIdStr = loggedInUserId.toString();
     const { messageId, emoji } = req.body;
 
     if (!messageId || !mongoose.Types.ObjectId.isValid(messageId) || typeof emoji !== "string" || !emoji.trim() || emoji.length > 16) {
       return res.status(400).json({ message: "Valid messageId and emoji are required" });
     }
 
+    const msgObjId = new mongoose.Types.ObjectId(messageId);
     const chat = await Chat.findOne({
       participants: loggedInUserId,
-      "messages._id": messageId,
-    });
-    if (!chat) {
+      "messages._id": msgObjId,
+    })
+      .select({ participants: 1, messages: { $elemMatch: { _id: msgObjId } } })
+      .lean();
+
+    if (!chat || !chat.messages?.length) {
       return res.status(404).json({ message: "Chat or message not found" });
     }
 
-    const msg = chat.messages.id(messageId);
-    if (!msg) {
-      return res.status(404).json({ message: "Message not found" });
-    }
-
-    if (!msg.reactions) msg.reactions = [];
+    const currentReactions = Array.isArray(chat.messages[0].reactions)
+      ? chat.messages[0].reactions.map((r) => ({ ...r }))
+      : [];
 
     const cleanEmoji = emoji.trim();
-    const existingIndex = msg.reactions.findIndex(
-      (r) => r.userId.toString() === loggedInUserId.toString()
+    const existingIndex = currentReactions.findIndex(
+      (r) => r.userId?.toString() === loggedInUserIdStr
     );
 
     if (existingIndex > -1) {
-      if (msg.reactions[existingIndex].emoji === cleanEmoji) {
-        msg.reactions.splice(existingIndex, 1);
+      if (currentReactions[existingIndex].emoji === cleanEmoji) {
+        currentReactions.splice(existingIndex, 1);
       } else {
-        msg.reactions[existingIndex].emoji = cleanEmoji;
+        currentReactions[existingIndex].emoji = cleanEmoji;
       }
     } else {
-      msg.reactions.push({ userId: loggedInUserId, emoji: cleanEmoji });
+      currentReactions.push({ userId: loggedInUserId, emoji: cleanEmoji });
     }
 
-    await chat.save();
+    await Chat.updateOne(
+      { _id: chat._id, "messages._id": msgObjId },
+      { $set: { "messages.$.reactions": currentReactions } }
+    );
 
-    res.status(200).json({ success: true, reactions: msg.reactions, messageId });
+    res.status(200).json({ success: true, reactions: currentReactions, messageId });
   } catch (err) {
     res.status(500).json({ message: "Error reacting to message" });
   }
 });
 
-// DELETE /chat/message/:messageId - Unsend a message (only sender in participant chat)
+// DELETE /chat/message/:messageId - Atomically unsend a message (only sender in participant chat)
 chatRouter.delete("/chat/message/:messageId", auth, async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
@@ -168,25 +173,26 @@ chatRouter.delete("/chat/message/:messageId", auth, async (req, res) => {
       return res.status(400).json({ message: "Invalid messageId" });
     }
 
+    const msgObjId = new mongoose.Types.ObjectId(messageId);
     const chat = await Chat.findOne({
       participants: loggedInUserId,
-      "messages._id": messageId,
-    });
-    if (!chat) {
-      return res.status(404).json({ message: "Chat not found" });
+      "messages._id": msgObjId,
+    })
+      .select({ messages: { $elemMatch: { _id: msgObjId } } })
+      .lean();
+
+    if (!chat || !chat.messages?.length) {
+      return res.status(404).json({ message: "Chat or message not found" });
     }
 
-    const msg = chat.messages.id(messageId);
-    if (!msg) {
-      return res.status(404).json({ message: "Message not found" });
-    }
-
-    if (msg.senderId.toString() !== loggedInUserId.toString()) {
+    if (chat.messages[0].senderId?.toString() !== loggedInUserId.toString()) {
       return res.status(403).json({ message: "You can only unsend your own messages" });
     }
 
-    chat.messages.pull(messageId);
-    await chat.save();
+    await Chat.updateOne(
+      { _id: chat._id },
+      { $pull: { messages: { _id: msgObjId, senderId: loggedInUserId } } }
+    );
 
     res.status(200).json({ success: true, messageId });
   } catch (err) {
@@ -194,7 +200,7 @@ chatRouter.delete("/chat/message/:messageId", auth, async (req, res) => {
   }
 });
 
-// DELETE /chat/clear/:targetUserId - Clear all messages in conversation
+// DELETE /chat/clear/:targetUserId - Clear all messages in conversation atomically
 chatRouter.delete("/chat/clear/:targetUserId", auth, async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
@@ -209,14 +215,10 @@ chatRouter.delete("/chat/clear/:targetUserId", auth, async (req, res) => {
       return res.status(403).json({ message: "Only matched users can modify this conversation" });
     }
 
-    const chat = await Chat.findOne({
-      participants: { $all: [loggedInUserId, targetUserId] },
-    });
-
-    if (chat) {
-      chat.messages = [];
-      await chat.save();
-    }
+    await Chat.updateOne(
+      { participants: { $all: [loggedInUserId, targetUserId] } },
+      { $set: { messages: [] } }
+    );
 
     res.status(200).json({ success: true, message: "Chat cleared successfully" });
   } catch (err) {
@@ -224,7 +226,7 @@ chatRouter.delete("/chat/clear/:targetUserId", auth, async (req, res) => {
   }
 });
 
-// POST /chat/theme - Update chat theme
+// POST /chat/theme - Update chat theme atomically
 chatRouter.post("/chat/theme", auth, async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
@@ -249,21 +251,16 @@ chatRouter.post("/chat/theme", auth, async (req, res) => {
       return res.status(403).json({ message: "Cannot modify blocked conversation" });
     }
 
-    let chat = await Chat.findOne({
-      participants: { $all: [loggedInUserId, targetUserId] },
-    });
+    const sortedParticipants = [loggedInUserId.toString(), targetUserId.toString()].sort();
+    await Chat.findOneAndUpdate(
+      { participants: { $all: [loggedInUserId, targetUserId] } },
+      {
+        $setOnInsert: { participants: sortedParticipants, messages: [] },
+        $set: { theme },
+      },
+      { upsert: true, new: true }
+    );
 
-    if (!chat) {
-      chat = new Chat({
-        participants: [loggedInUserId, targetUserId],
-        messages: [],
-        theme,
-      });
-    } else {
-      chat.theme = theme;
-    }
-
-    await chat.save();
     res.status(200).json({ success: true, theme });
   } catch (err) {
     res.status(500).json({ message: "Error updating theme" });

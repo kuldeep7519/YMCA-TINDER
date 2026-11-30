@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
+import { useNavigate } from "react-router-dom";
 import axiosClient from "../utils/axiosClient";
-import { addUser } from "../utils/userSlice";
+import { addUser, removeUser } from "../utils/userSlice";
+import { disconnectSocket } from "../utils/socket";
+import {
+  clearUnreadCount,
+  dismissToast,
+  clearAllSystemNotifications,
+} from "../utils/notificationSlice";
 import { YMCA_BRANCHES, YEARS, INTEREST_TAGS } from "../utils/constants";
 import { compressImage } from "../utils/imageCompressor";
 import {
@@ -17,11 +24,15 @@ import {
   Moon,
   EyeOff,
   Eye,
+  KeyRound,
+  Trash2,
+  AlertTriangle,
 } from "lucide-react";
 
 const Profile = () => {
   const user = useSelector((store) => store.user);
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   const fileInputRef = useRef(null);
 
   const [formData, setFormData] = useState({
@@ -41,6 +52,19 @@ const Profile = () => {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [successMessage, setSuccessMessage] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+
+  // Account security states
+  const [pwForm, setPwForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [pwStatus, setPwStatus] = useState({ type: null, text: "" });
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
     if (user) {
@@ -151,6 +175,65 @@ const Profile = () => {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err) {
       setErrorMessage("Failed to toggle snooze mode.");
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPwStatus({ type: null, text: "" });
+    if (!pwForm.currentPassword || !pwForm.newPassword) {
+      setPwStatus({ type: "error", text: "Please fill in all password fields." });
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwStatus({ type: "error", text: "New passwords do not match." });
+      return;
+    }
+    try {
+      setChangingPassword(true);
+      const res = await axiosClient.post("/profile/change-password", {
+        currentPassword: pwForm.currentPassword,
+        newPassword: pwForm.newPassword,
+      });
+      setPwStatus({
+        type: "success",
+        text: res.data?.message || "Password changed successfully!",
+      });
+      setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    } catch (err) {
+      setPwStatus({
+        type: "error",
+        text: err.response?.data?.message || "Failed to update password.",
+      });
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleDeleteAccount = async (e) => {
+    e.preventDefault();
+    setDeleteError("");
+    if (!deletePassword) {
+      setDeleteError("Please enter your password to confirm deletion.");
+      return;
+    }
+    try {
+      setDeletingAccount(true);
+      await axiosClient.delete("/profile/me", {
+        data: { password: deletePassword },
+      });
+      disconnectSocket();
+      dispatch(clearUnreadCount());
+      dispatch(dismissToast());
+      dispatch(clearAllSystemNotifications());
+      dispatch(removeUser());
+      navigate("/login");
+    } catch (err) {
+      setDeleteError(
+        err.response?.data?.message || "Failed to delete account. Please verify your password."
+      );
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -570,6 +653,164 @@ const Profile = () => {
           </div>
         </div>
       </div>
+
+      {/* Account Security & Deletion Controls */}
+      <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Change Password */}
+        <form
+          onSubmit={handleChangePassword}
+          className="bg-[#161820] border border-white/10 rounded-3xl p-6 space-y-4 shadow-xl"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">Change Password</h3>
+              <p className="text-xs text-slate-400">Signs out other devices immediately</p>
+            </div>
+          </div>
+
+          {pwStatus.text && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold border ${
+                pwStatus.type === "success"
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                  : "bg-red-500/15 border-red-500/30 text-red-300"
+              }`}
+            >
+              {pwStatus.text}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <input
+              type="password"
+              value={pwForm.currentPassword}
+              onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+              placeholder="Current password"
+              autoComplete="current-password"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 focus:border-purple-500 focus:outline-none text-white text-sm"
+            />
+            <input
+              type="password"
+              value={pwForm.newPassword}
+              onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+              placeholder="New password (min 8 chars, letters + numbers)"
+              autoComplete="new-password"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 focus:border-purple-500 focus:outline-none text-white text-sm"
+            />
+            <input
+              type="password"
+              value={pwForm.confirmPassword}
+              onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+              placeholder="Confirm new password"
+              autoComplete="new-password"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 focus:border-purple-500 focus:outline-none text-white text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={changingPassword}
+            className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs transition-all disabled:opacity-50"
+          >
+            {changingPassword ? "Updating Password..." : "Update Password"}
+          </button>
+        </form>
+
+        {/* Danger Zone — Delete Account */}
+        <div className="bg-[#161820] border border-rose-500/25 rounded-3xl p-6 flex flex-col justify-between space-y-4 shadow-xl">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-rose-300">Danger Zone</h3>
+                <p className="text-xs text-slate-400">Permanent account removal</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed pt-1">
+              Deleting your account permanently erases your YMCA Match profile, swipes, matches,
+              messages, support tickets, and uploaded photo. This cannot be undone.
+            </p>
+          </div>
+
+          {user?.role === "admin" ? (
+            <div className="px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-slate-400 text-xs font-medium">
+              Administrator accounts are protected from self-deletion.
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError("");
+                setDeletePassword("");
+                setShowDeleteModal(true);
+              }}
+              className="w-full py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-bold text-xs transition-all flex items-center justify-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" />
+              Delete Account Permanently
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Confirm Account Deletion Modal */}
+      {showDeleteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
+          <form
+            onSubmit={handleDeleteAccount}
+            className="w-full max-w-md bg-[#111422] border border-rose-500/30 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white">Delete Your Account?</h3>
+                <p className="text-xs text-slate-400">
+                  Enter your password to permanently delete all data.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-semibold">
+                {deleteError}
+              </div>
+            )}
+
+            <input
+              type="password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              placeholder="Enter your password to confirm"
+              autoComplete="current-password"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0d16] border border-white/15 focus:border-rose-500 focus:outline-none text-white text-sm"
+            />
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowDeleteModal(false)}
+                className="flex-1 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 font-bold text-xs transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deletingAccount}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-all disabled:opacity-50"
+              >
+                {deletingAccount ? "Deleting..." : "Confirm Delete"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

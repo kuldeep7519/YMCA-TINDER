@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import axiosClient from "../utils/axiosClient";
 import { addRequests, removeRequest } from "../utils/requestSlice";
-import { Check, X, Sparkles, GraduationCap, BookOpen, Heart, Inbox, Star } from "lucide-react";
+import { Check, X, Sparkles, GraduationCap, Inbox, Star } from "lucide-react";
 import MatchModal from "../components/MatchModal";
 import { Link } from "react-router-dom";
 

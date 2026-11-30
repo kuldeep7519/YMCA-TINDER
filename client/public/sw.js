@@ -1,4 +1,4 @@
-const CACHE_NAME = "ymca-match-v2";
+const CACHE_NAME = "ymca-match-v3";
 const ASSETS_TO_CACHE = [
   "/",
   "/index.html",
@@ -38,7 +38,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
 
-  // Never cache dynamic API requests, socket.io, or mutations
+  // Never cache dynamic API requests, socket.io, notifications, support, auth, or admin routes
   if (
     url.includes("/socket.io/") ||
     url.includes("/api/") ||
@@ -48,7 +48,16 @@ self.addEventListener("fetch", (event) => {
     url.includes("/chat/") ||
     url.includes("/message/") ||
     url.includes("/auth/") ||
-    url.includes("/uploads/") ||
+    url.includes("/notifications") ||
+    url.includes("/support") ||
+    url.includes("/admin") ||
+    url.includes("/login") ||
+    url.includes("/signup") ||
+    url.includes("/logout") ||
+    url.includes("/send-otp") ||
+    url.includes("/verify-otp") ||
+    url.includes("/forgot-password") ||
+    url.includes("/upload") ||
     event.request.method !== "GET"
   ) {
     return;

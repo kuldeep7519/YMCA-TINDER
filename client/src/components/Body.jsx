@@ -1,16 +1,25 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import Navbar from "./Navbar";
-import axiosClient from "../utils/axiosClient";
+import axiosClient, { registerUnauthorizedHandler } from "../utils/axiosClient";
 import { useDispatch, useSelector } from "react-redux";
-import { addUser } from "../utils/userSlice";
-import { addNotification, setOnlineUsers } from "../utils/notificationSlice";
+import { addUser, removeUser } from "../utils/userSlice";
+import {
+  addNotification,
+  setOnlineUsers,
+  setSystemNotifications,
+  prependSystemNotification,
+  removeBroadcastById,
+  clearUnreadCount,
+  dismissToast,
+  clearAllSystemNotifications,
+} from "../utils/notificationSlice";
 import { addRequests } from "../utils/requestSlice";
 import { addConnections, removeConnection } from "../utils/connectionSlice";
-import { createSocketConnection } from "../utils/socket";
+import { createSocketConnection, disconnectSocket } from "../utils/socket";
 import { playNotificationSound } from "../utils/sound";
 import NotificationToast from "./NotificationToast";
-import { Heart, Flame, Download, Sparkles } from "lucide-react";
+import { Heart, Flame, Download } from "lucide-react";
 
 const Body = () => {
   const user = useSelector((store) => store.user);
@@ -27,7 +36,7 @@ const Body = () => {
       const res = await axiosClient.get("/profile/view");
       const userData = res.data.user || res.data;
       dispatch(addUser(userData));
-    } catch (err) {
+    } catch {
       if (location.pathname !== "/login" && location.pathname !== "/") {
         navigate("/login");
       }
@@ -37,6 +46,19 @@ const Body = () => {
   };
 
   useEffect(() => {
+    return registerUnauthorizedHandler(() => {
+      dispatch(clearUnreadCount());
+      dispatch(dismissToast());
+      dispatch(clearAllSystemNotifications());
+      dispatch(removeUser());
+      disconnectSocket();
+      if (window.location.pathname !== "/login") {
+        navigate("/login");
+      }
+    });
+  }, [dispatch, navigate]);
+
+  useEffect(() => {
     if (!user) {
       fetchProfile();
     } else {
@@ -44,18 +66,22 @@ const Body = () => {
     }
   }, [user]);
 
-  // Fetch badge counts immediately upon authentication so navbar shows counts beforehand
+  // Fetch badge counts & persistent notifications immediately upon authentication
   const fetchBadgeCounts = async () => {
     try {
-      const [reqRes, connRes] = await Promise.allSettled([
+      const [reqRes, connRes, notifRes] = await Promise.allSettled([
         axiosClient.get("/user/request/recieved"),
         axiosClient.get("/user/connection"),
+        axiosClient.get("/notifications"),
       ]);
       if (reqRes.status === "fulfilled") {
         dispatch(addRequests(reqRes.value.data?.data || []));
       }
       if (connRes.status === "fulfilled") {
         dispatch(addConnections(connRes.value.data?.data || []));
+      }
+      if (notifRes.status === "fulfilled") {
+        dispatch(setSystemNotifications(notifRes.value.data));
       }
     } catch (e) {
       console.error("Failed to load initial badge counts:", e);
@@ -74,9 +100,13 @@ const Body = () => {
     const socket = createSocketConnection();
     socketRef.current = socket;
 
-    // Join personal user notification channel and register presence
-    socket.emit("registerUser", user._id);
-    socket.emit("getOnlineUsers");
+    // Join personal user notification channel and register presence (also on reconnect)
+    const registerAndSync = () => {
+      socket.emit("registerUser", user._id);
+      socket.emit("getOnlineUsers");
+    };
+    registerAndSync();
+    socket.on("connect", registerAndSync);
 
     // Receive message notifications from any match while browsing anywhere in the app
     socket.on("newNotification", (data) => {
@@ -110,12 +140,25 @@ const Body = () => {
       }
     });
 
+    // Real-time persistent system / campus / admin notifications
+    socket.on("systemNotification", (notif) => {
+      playNotificationSound();
+      dispatch(prependSystemNotification(notif));
+    });
+
+    // Real-time removal when admin recalls a broadcast notification
+    socket.on("notificationRecalled", ({ broadcastId }) => {
+      dispatch(removeBroadcastById(broadcastId));
+    });
+
     return () => {
+      socket.off("connect", registerAndSync);
       socket.off("newNotification");
       socket.off("onlineUsersList");
       socket.off("newRequestNotification");
       socket.off("userUnmatched");
-      socket.disconnect();
+      socket.off("systemNotification");
+      socket.off("notificationRecalled");
     };
   }, [user?._id, dispatch]);
 

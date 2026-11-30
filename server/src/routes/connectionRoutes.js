@@ -5,6 +5,7 @@ import User from "../models/userModel.js";
 import Chat from "../models/chatModel.js";
 import Block from "../models/blockModel.js";
 import auth from "../middleware/auth.js";
+import { sendUserNotification } from "../utils/notify.js";
 
 const connectionRouter = express.Router();
 
@@ -155,7 +156,7 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
         ExistingConnection.status = "accepted";
         await ExistingConnection.save();
 
-        // Real-time socket notification to the other user
+        // Real-time socket notification + persistent bell alert to the other user
         const io = req.app.get("io");
         if (io) {
           io.to(to_id.toString()).emit("newRequestNotification", {
@@ -163,6 +164,15 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
             status: "accepted",
           });
         }
+        await sendUserNotification({
+          io,
+          userId: to_id,
+          title: "🎉 It's a Match!",
+          message: `You and ${loggedinuser.firstName} liked each other! Say hi now.`,
+          type: "match",
+          link: `/chat/${loggedinuser._id}`,
+          senderLabel: "Campus Match",
+        });
 
         const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (updatedQuotaUser.dailySwipesCount || 0));
 
@@ -213,12 +223,26 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
 
     await connection.save();
 
-    // Push real-time notification to recipient if online
+    // Push real-time notification + persistent alert for positive swipes
     const io = req.app.get("io");
     if (io) {
       io.to(to_id.toString()).emit("newRequestNotification", {
         from: loggedinuser.firstName,
         status: status,
+      });
+    }
+    if (status === "interested" || status === "superlike") {
+      await sendUserNotification({
+        io,
+        userId: to_id,
+        title: status === "superlike" ? "⚡ New Super Like!" : "💖 Someone Liked You!",
+        message:
+          status === "superlike"
+            ? `${loggedinuser.firstName} sent you a Super Like! Tap to view.`
+            : `${loggedinuser.firstName} wants to connect with you on YMCA Match.`,
+        type: status === "superlike" ? "superlike" : "like",
+        link: "/requests",
+        senderLabel: "YMCA Match",
       });
     }
 
@@ -273,7 +297,7 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
     connection.status = status;
     await connection.save();
 
-    // Push real-time notification to the sender if request was accepted
+    // Push real-time notification + persistent alert to the sender if request was accepted
     if (status === "accepted") {
       const io = req.app.get("io");
       if (io) {
@@ -282,6 +306,15 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
           status: "accepted",
         });
       }
+      await sendUserNotification({
+        io,
+        userId: from_id,
+        title: "🎉 Request Accepted!",
+        message: `${loggedinuser.firstName} accepted your connection request. Start chatting!`,
+        type: "match",
+        link: `/chat/${loggedinuser._id}`,
+        senderLabel: "Campus Match",
+      });
     }
 
     res.status(200).send(`${status} successfully`);

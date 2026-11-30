@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import axiosClient from "../utils/axiosClient";
-import { addFeed, removeUserFromFeed } from "../utils/feedSlice";
+import {
+  addFeed,
+  appendFeed,
+  restoreUserToFeed,
+  removeUserFromFeed,
+} from "../utils/feedSlice";
 import { setQuota } from "../utils/quotaSlice";
 import SwipeCard from "../components/SwipeCard";
 import MatchModal from "../components/MatchModal";
@@ -25,10 +30,13 @@ const Feed = () => {
   const dispatch = useDispatch();
 
   const [loading, setLoading] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [matchedUser, setMatchedUser] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showDailyLimitModal, setShowDailyLimitModal] = useState(false);
+  const toastTimerRef = useRef(null);
+  const fetchingMoreRef = useRef(false);
 
   const [filters, setFilters] = useState({
     gender: "all",
@@ -36,23 +44,53 @@ const Feed = () => {
 
   const activeFilterCount = filters.gender !== "all" ? 1 : 0;
 
-  const getFeed = async (activeFilters = filters) => {
+  const showFeedToast = (msg, durationMs = 2500) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), durationMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const getFeed = async (activeFilters = filters, { append = false } = {}) => {
+    if (append && fetchingMoreRef.current) return;
     try {
-      setLoading(true);
-      const params = {};
+      if (append) {
+        fetchingMoreRef.current = true;
+      } else {
+        setLoading(true);
+      }
+      const params = { limit: 25 };
       if (activeFilters.gender && activeFilters.gender !== "all") {
         params.gender = activeFilters.gender;
       }
+      if (append && Array.isArray(feed) && feed.length > 0) {
+        params.excludeIds = feed.map((u) => u._id).join(",");
+      }
 
       const res = await axiosClient.get("/user/feed", { params });
-      dispatch(addFeed(res.data.data));
+      const incoming = res.data?.data || [];
+      if (append) {
+        dispatch(appendFeed(incoming));
+      } else {
+        dispatch(addFeed(incoming));
+      }
+      setHasMore(Boolean(res.data?.hasMore));
       if (res.data?.quota) {
         dispatch(setQuota(res.data.quota));
       }
     } catch (err) {
       console.error("Failed to fetch feed:", err);
     } finally {
-      setLoading(false);
+      if (append) {
+        fetchingMoreRef.current = false;
+      } else {
+        setLoading(false);
+      }
     }
   };
 
@@ -61,6 +99,13 @@ const Feed = () => {
       getFeed();
     }
   }, [feed, loggedInUser]);
+
+  // Pre-fetch next batch cleanly when deck runs low and server indicates more profiles remain
+  useEffect(() => {
+    if (loggedInUser && Array.isArray(feed) && feed.length <= 2 && hasMore && !loading) {
+      getFeed(filters, { append: true });
+    }
+  }, [feed?.length, hasMore, loading, loggedInUser]);
 
   // If visitor is unauthenticated, render the Teaser / Blurred Feed
   if (!loggedInUser) {
@@ -76,16 +121,14 @@ const Feed = () => {
       others: "Showing Others",
       all: "Showing Everyone",
     };
-    setToastMessage(genderLabels[newFilters.gender] || "Preferences updated!");
-    setTimeout(() => setToastMessage(null), 2500);
+    showFeedToast(genderLabels[newFilters.gender] || "Preferences updated!");
   };
 
   const handleResetFilters = () => {
     const defaultFilters = { gender: "all" };
     setFilters(defaultFilters);
     getFeed(defaultFilters);
-    setToastMessage("Preferences reset to all YMCA students.");
-    setTimeout(() => setToastMessage(null), 2500);
+    showFeedToast("Preferences reset to all YMCA students.");
   };
 
   const handleSwipe = async (status, targetUserId) => {
@@ -120,18 +163,21 @@ const Feed = () => {
       if (res.data?.isMatch) {
         setMatchedUser(res.data.matchedUser || currentCard);
       } else if (status === "superlike") {
-        setToastMessage(`You Super Liked ${currentCard?.firstName || "this student"}! ⭐ Campus Crush sent!`);
+        showFeedToast(`You Super Liked ${currentCard?.firstName || "this student"}! ⭐ Campus Crush sent!`);
       } else if (status === "interested") {
-        setToastMessage(`You liked ${currentCard?.firstName || "this student"}! 💖`);
+        showFeedToast(`You liked ${currentCard?.firstName || "this student"}! 💖`);
       } else {
-        setToastMessage(`Passed on ${currentCard?.firstName || "student"}.`);
+        showFeedToast(`Passed on ${currentCard?.firstName || "student"}.`);
       }
-
-      setTimeout(() => setToastMessage(null), 2500);
     } catch (err) {
+      if (currentCard) {
+        dispatch(restoreUserToFeed(currentCard));
+      }
       if (err.response?.status === 429 || err.response?.data?.limitReached) {
         dispatch(setQuota({ remainingSwipes: 0 }));
         setShowDailyLimitModal(true);
+      } else {
+        showFeedToast(err.response?.data?.message || "Could not save swipe. Card restored.", 3000);
       }
       console.error("Error sending swipe:", err);
     }

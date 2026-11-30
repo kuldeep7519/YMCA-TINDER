@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Moon, Clock, MessageCircle, Sparkles, X, Heart, ShieldCheck, Flame, Compass } from "lucide-react";
+import { Moon, Clock, MessageCircle, Sparkles, X, ShieldCheck, Compass } from "lucide-react";
 
 const DailyLimitModal = ({ isOpen, onClose, dailyLimit = 15, remainingSwipes = 0 }) => {
   const navigate = useNavigate();
@@ -10,11 +10,21 @@ const DailyLimitModal = ({ isOpen, onClose, dailyLimit = 15, remainingSwipes = 0
     if (!isOpen) return;
 
     const calculateTimeLeft = () => {
-      const now = new Date();
-      const midnight = new Date();
-      midnight.setHours(24, 0, 0, 0); // Next midnight
+      // Backend resets daily swipes at midnight IST (UTC+05:30)
+      const INDIA_OFFSET_MS = 330 * 60 * 1000;
+      const istShiftedNowMs = Date.now() + INDIA_OFFSET_MS;
+      const istDate = new Date(istShiftedNowMs);
+      const nextMidnightShiftedMs = Date.UTC(
+        istDate.getUTCFullYear(),
+        istDate.getUTCMonth(),
+        istDate.getUTCDate() + 1,
+        0,
+        0,
+        0,
+        0
+      );
 
-      const diffMs = midnight - now;
+      const diffMs = Math.max(0, nextMidnightShiftedMs - istShiftedNowMs);
       if (diffMs <= 0) {
         setTimeLeft({ hours: 0, minutes: 0, seconds: 0 });
         return;

@@ -19,6 +19,7 @@ import {
   Ban,
   UserCheck,
   ShieldAlert,
+  ShieldCheck,
   UserX,
   Search,
   Flame,
@@ -294,7 +295,7 @@ const Connections = () => {
       {/* ======================================================== */}
       {/* INSTAGRAM DIRECT INBOX HEADER                             */}
       {/* ======================================================== */}
-      <div className="flex items-center justify-between mb-5">
+      <div className="flex items-center justify-between gap-2 mb-5">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
             <span>Direct Messages</span>
@@ -306,6 +307,16 @@ const Connections = () => {
             Your accepted JC Bose UST campus matches
           </p>
         </div>
+
+        <Link
+          to="/support"
+          className="px-3 py-2 rounded-2xl bg-[#111422] hover:bg-purple-500/15 border border-purple-500/30 text-xs font-bold text-purple-200 flex items-center gap-1.5 transition-all shadow-md flex-shrink-0"
+          title="Contact Official YMCA Match Support"
+        >
+          <ShieldCheck className="w-4 h-4 text-purple-400" />
+          <span className="hidden sm:inline">YMCA Support</span>
+          <span className="sm:hidden">Support</span>
+        </Link>
       </div>
 
       {loading ? (

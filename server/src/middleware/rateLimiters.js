@@ -37,6 +37,20 @@ export const uploadLimiter = createLimiter(
   "Too many uploads. Please wait a few minutes before uploading again."
 );
 
+// Strict unauthenticated signup photo upload throttling
+export const signupUploadLimiter = createLimiter(
+  15 * 60 * 1000, // 15 minutes
+  5,
+  "Too many signup photo uploads from this network. Please wait 15 minutes before trying again."
+);
+
+// Support ticket message anti-spam throttling
+export const supportMessageLimiter = createLimiter(
+  60 * 1000, // 1 minute
+  15,
+  "You are sending support messages too quickly. Please wait a minute before trying again."
+);
+
 // Admin passcode lockout protection
 export const adminVerifyLimiter = createLimiter(
   15 * 60 * 1000, // 15 minutes

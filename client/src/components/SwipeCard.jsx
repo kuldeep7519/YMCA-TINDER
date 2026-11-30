@@ -1,11 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Heart,
   X,
   Star,
-  Sparkles,
   GraduationCap,
-  MapPin,
   BookOpen,
   Flame,
   Info,
@@ -27,6 +25,32 @@ const SwipeCard = ({
   const [showMenu, setShowMenu] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
+  const swipeTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (swipeTimerRef.current) clearTimeout(swipeTimerRef.current);
+    };
+  }, []);
+
+  const triggerSwipe = useCallback(
+    (status) => {
+      if (swipeTimerRef.current) return;
+      if (status === "interested") {
+        setSwipeDirection("right");
+      } else if (status === "superlike") {
+        setSwipeDirection("up");
+      } else {
+        setSwipeDirection("left");
+      }
+
+      swipeTimerRef.current = setTimeout(() => {
+        swipeTimerRef.current = null;
+        onSwipe(status, user._id);
+      }, 280);
+    },
+    [onSwipe, user._id]
+  );
 
   // Handle keyboard arrow navigation for the top card
   useEffect(() => {
@@ -48,21 +72,7 @@ const SwipeCard = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isTop, user, showReportModal, confirmBlock]);
-
-  const triggerSwipe = (status) => {
-    if (status === "interested") {
-      setSwipeDirection("right");
-    } else if (status === "superlike") {
-      setSwipeDirection("up");
-    } else {
-      setSwipeDirection("left");
-    }
-
-    setTimeout(() => {
-      onSwipe(status, user._id);
-    }, 280);
-  };
+  }, [isTop, triggerSwipe, showReportModal, confirmBlock]);
 
   const handleBlockConfirm = () => {
     setConfirmBlock(false);
@@ -310,7 +320,7 @@ const SwipeCard = ({
               onClick={() => triggerSwipe("ignored")}
               aria-label="Pass"
               title="Pass"
-              className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-[#171A2B]/90 hover:bg-rose-500/20 text-rose-400 border border-white/10 hover:border-rose-500/40 flex items-center justify-center shadow-xl hover:scale-110 active:scale-95 transition-all duration-200 group p-3"
+              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-[#171A2B]/90 hover:bg-rose-500/20 text-rose-400 border border-white/10 hover:border-rose-500/40 flex items-center justify-center shadow-xl hover:scale-110 active:scale-95 transition-all duration-200 group p-3"
             >
               <X className="w-6 h-6 sm:w-7 sm:h-7 group-hover:rotate-12 transition-transform duration-200" />
             </button>
@@ -320,7 +330,7 @@ const SwipeCard = ({
               onClick={() => triggerSwipe("superlike")}
               aria-label="Super Like"
               title="Super Like (Campus Crush)"
-              className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-gradient-to-tr from-cyan-500 via-sky-500 to-blue-600 text-white flex items-center justify-center shadow-lg shadow-cyan-500/35 hover:shadow-cyan-500/60 hover:scale-115 active:scale-95 transition-all duration-200 group border border-cyan-300/30 p-2.5"
+              className="w-12 h-12 rounded-full bg-gradient-to-tr from-cyan-500 via-sky-500 to-blue-600 text-white flex items-center justify-center shadow-lg shadow-cyan-500/35 hover:shadow-cyan-500/60 hover:scale-110 active:scale-95 transition-all duration-200 group border border-cyan-300/30 p-2.5"
             >
               <Star className="w-5 h-5 sm:w-6 sm:h-6 fill-white group-hover:rotate-45 transition-transform duration-300" />
             </button>
@@ -340,7 +350,7 @@ const SwipeCard = ({
               onClick={() => triggerSwipe("interested")}
               aria-label="Like"
               title="Like"
-              className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white flex items-center justify-center shadow-lg shadow-purple-500/35 hover:shadow-purple-500/55 hover:scale-110 active:scale-95 transition-all duration-200 group p-3"
+              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white flex items-center justify-center shadow-lg shadow-purple-500/35 hover:shadow-purple-500/55 hover:scale-110 active:scale-95 transition-all duration-200 group p-3"
             >
               <Heart className="w-6 h-6 sm:w-7 sm:h-7 fill-white group-hover:scale-110 transition-transform duration-200" />
             </button>

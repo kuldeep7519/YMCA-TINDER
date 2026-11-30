@@ -5,11 +5,13 @@ const userSchema = new mongoose.Schema(
     firstName: {
       type: String,
       required: true,
+      trim: true,
       minLength: 2,
       maxLength: 20,
     },
     lastName: {
       type: String,
+      trim: true,
       maxLength: 20,
     },
     email: {
@@ -50,10 +52,14 @@ const userSchema = new mongoose.Schema(
     branch: {
       type: String,
       required: true,
+      trim: true,
+      maxLength: 100,
     },
     year: {
       type: String,
       required: true,
+      trim: true,
+      maxLength: 50,
     },
     photoUrl: {
       type: String,
@@ -99,6 +105,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: "",
       trim: true,
+      maxLength: 300,
     },
     tokenVersion: {
       type: Number,
@@ -115,6 +122,9 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+userSchema.index({ isBanned: 1, isPaused: 1, gender: 1 });
+userSchema.index({ createdAt: -1 });
 
 userSchema.set("toJSON", {
   transform: (_doc, ret) => {

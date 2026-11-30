@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Users, X, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Users, X, RotateCcw } from "lucide-react";
 
 const GENDER_OPTIONS = [
   { label: "Everyone", value: "all", desc: "All JC Bose UST students" },
