@@ -3,6 +3,11 @@
 @tailwind utilities;
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     @apply bg-[#07080E] text-slate-100 antialiased min-h-screen selection:bg-[#A855F7] selection:text-white;
     font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -12,6 +17,14 @@
       radial-gradient(at 50% 100%, rgba(168, 85, 247, 0.06) 0px, transparent 50%);
     background-attachment: fixed;
   }
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
 /* Neon Glow utilities */

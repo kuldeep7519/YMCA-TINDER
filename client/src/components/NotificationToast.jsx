@@ -86,7 +86,7 @@ const NotificationToast = () => {
   return (
     <div
       onClick={handleReply}
-      className={`fixed top-20 left-1/2 -translate-x-1/2 z-[90] w-[92%] sm:w-auto sm:min-w-[360px] sm:max-w-md transition-all duration-200 select-none cursor-pointer ${
+      className={`fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-[90] w-[calc(100vw-1.5rem)] sm:w-auto sm:min-w-[360px] max-w-md transition-all duration-200 select-none cursor-pointer ${
         isExiting
           ? "opacity-0 -translate-y-3 scale-95 pointer-events-none"
           : "opacity-100 translate-y-0 scale-100 animate-slide-up"

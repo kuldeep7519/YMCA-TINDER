@@ -112,7 +112,7 @@ const Support = () => {
   };
 
   return (
-    <div className="max-w-3xl mx-auto px-3 sm:px-4 py-4 sm:py-6 flex flex-col min-h-[calc(100vh-9rem)]">
+    <div className="max-w-3xl mx-auto px-3 sm:px-4 py-3 sm:py-6 flex flex-col min-h-[calc(100dvh-10rem)] sm:min-h-[calc(100vh-9rem)]">
       {/* Header Card */}
       <div className="bg-[#111422] border border-purple-500/30 rounded-t-3xl px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 shadow-lg">
         <div className="flex items-center gap-3 min-w-0">

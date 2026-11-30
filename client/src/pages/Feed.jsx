@@ -204,7 +204,7 @@ const Feed = () => {
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex flex-col items-center justify-center px-4 py-6 relative">
+    <div className="min-h-[calc(100dvh-8.5rem)] md:min-h-[calc(100vh-4rem)] flex flex-col items-center justify-center px-3 sm:px-4 py-3 sm:py-6 relative">
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed top-20 z-40 bg-[#111422]/95 backdrop-blur-xl border border-purple-500/30 text-white text-xs font-semibold px-4 py-2.5 rounded-2xl shadow-xl animate-fade-in flex items-center gap-2">
@@ -297,7 +297,7 @@ const Feed = () => {
         <div className="relative w-full max-w-sm sm:max-w-md flex flex-col items-center">
           {/* Deck Stacking Effect */}
           {feed.length > 1 && (
-            <div className="absolute top-2 w-[92%] h-[560px] sm:h-[620px] rounded-3xl bg-[#0c0d16] border border-white/5 opacity-50 scale-95 pointer-events-none -z-10 shadow-lg" />
+            <div className="absolute top-2 w-[92%] h-[min(540px,calc(100dvh-12.5rem))] min-h-[430px] sm:h-[620px] rounded-3xl bg-[#0c0d16] border border-white/5 opacity-50 scale-95 pointer-events-none -z-10 shadow-lg" />
           )}
 
           {/* Top Card */}

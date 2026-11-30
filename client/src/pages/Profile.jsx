@@ -282,25 +282,25 @@ const Profile = () => {
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8">
+    <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-8">
       {/* Notifications */}
       {successMessage && (
-        <div className="mb-6 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 p-4 rounded-2xl flex items-center gap-3 animate-fade-in shadow-lg">
+        <div className="mb-4 sm:mb-6 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 p-3.5 sm:p-4 rounded-2xl flex items-center gap-3 animate-fade-in shadow-lg">
           <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
-          <span className="text-sm font-semibold">{successMessage}</span>
+          <span className="text-xs sm:text-sm font-semibold">{successMessage}</span>
         </div>
       )}
 
       {errorMessage && (
-        <div className="mb-6 bg-rose-500/10 border border-rose-500/30 text-rose-400 p-4 rounded-2xl flex items-center gap-3 animate-fade-in shadow-lg">
-          <span className="text-sm font-semibold">{errorMessage}</span>
+        <div className="mb-4 sm:mb-6 bg-rose-500/10 border border-rose-500/30 text-rose-400 p-3.5 sm:p-4 rounded-2xl flex items-center gap-3 animate-fade-in shadow-lg">
+          <span className="text-xs sm:text-sm font-semibold">{errorMessage}</span>
         </div>
       )}
 
       {/* Snooze / Pause Profile Banner */}
-      <div className="mb-8 bg-[#181A20] border border-white/10 rounded-3xl p-5 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="mb-5 sm:mb-8 bg-[#181A20] border border-white/10 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {formData.isPaused ? (
               <Moon className="w-5 h-5 text-amber-400" />
             ) : (
@@ -319,12 +319,12 @@ const Profile = () => {
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-400 max-w-xl">
+          <p className="text-xs text-slate-400 max-w-xl leading-relaxed">
             Temporarily hide your profile from other students in the JC Bose UST Discover queue (great during semester exams or when you want a break). Existing matches and chat remain 100% active.
           </p>
         </div>
 
-        <label className="flex items-center gap-3 cursor-pointer self-start sm:self-center bg-white/5 px-4 py-2 rounded-2xl border border-white/5 hover:border-white/10 transition-colors">
+        <label className="flex items-center justify-between sm:justify-start gap-3 cursor-pointer w-full sm:w-auto sm:self-center bg-white/5 px-4 py-2.5 sm:py-2 rounded-2xl border border-white/5 hover:border-white/10 transition-colors">
           <span className="text-xs font-semibold text-slate-300">
             {formData.isPaused ? "Paused" : "Active"}
           </span>
@@ -337,25 +337,25 @@ const Profile = () => {
         </label>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
         {/* Form Column */}
-        <div className="lg:col-span-7 bg-[#161820] border border-white/10 rounded-3xl p-6 sm:p-8 shadow-xl">
-          <div className="flex items-center gap-2.5 mb-6">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#FF4458] to-[#FF6B4A] flex items-center justify-center text-white shadow-md shadow-red-500/30">
+        <div className="lg:col-span-7 bg-[#161820] border border-white/10 rounded-2xl sm:rounded-3xl p-4 sm:p-8 shadow-xl">
+          <div className="flex items-center gap-2.5 mb-5 sm:mb-6">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#FF4458] to-[#FF6B4A] flex items-center justify-center text-white shadow-md shadow-red-500/30 shrink-0">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-xl font-black text-white">Edit Profile</h2>
+              <h2 className="text-lg sm:text-xl font-black text-white">Edit Profile</h2>
               <p className="text-xs text-slate-400">
                 Update your details visible to JC Bose UST students
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleSave} className="space-y-6">
+          <form onSubmit={handleSave} className="space-y-5 sm:space-y-6">
             {/* Device Photo Upload Banner */}
-            <div className="p-4 rounded-2xl bg-[#1B1E28] border border-white/10 space-y-3">
-              <div className="flex items-center justify-between">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-[#1B1E28] border border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Camera className="w-3.5 h-3.5 text-[#FF4458]" />
@@ -370,7 +370,7 @@ const Profile = () => {
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={uploadingPhoto}
-                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#FF4458] to-[#FF6B4A] text-white text-xs font-bold hover:scale-105 active:scale-95 transition-all shadow-md shadow-red-500/20 disabled:opacity-50 flex items-center gap-1.5"
+                  className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 rounded-xl bg-gradient-to-r from-[#FF4458] to-[#FF6B4A] text-white text-xs font-bold hover:scale-[1.02] active:scale-95 transition-all shadow-md shadow-red-500/20 disabled:opacity-50 flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
                   {uploadingPhoto ? "Uploading..." : "Upload New Photo"}
@@ -576,7 +576,11 @@ const Profile = () => {
 
         {/* Live Card Preview Column */}
         <div className="lg:col-span-5 flex flex-col items-center">
-          <div className="sticky top-24 w-full max-w-sm rounded-3xl overflow-hidden shadow-2xl bg-[#161820] border border-white/10 h-[560px] relative select-none">
+          <div className="lg:hidden w-full max-w-sm flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5 px-1">
+            <Eye className="w-3.5 h-3.5 text-[#FF6B4A]" />
+            <span>Live Card Preview</span>
+          </div>
+          <div className="lg:sticky lg:top-24 w-full max-w-sm rounded-3xl overflow-hidden shadow-2xl bg-[#161820] border border-white/10 h-[460px] sm:h-[560px] relative select-none">
             <img
               src={
                 formData.photoUrl ||
@@ -655,11 +659,11 @@ const Profile = () => {
       </div>
 
       {/* Account Security & Deletion Controls */}
-      <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="mt-6 sm:mt-10 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
         {/* Change Password */}
         <form
           onSubmit={handleChangePassword}
-          className="bg-[#161820] border border-white/10 rounded-3xl p-6 space-y-4 shadow-xl"
+          className="bg-[#161820] border border-white/10 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 shadow-xl"
         >
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400">

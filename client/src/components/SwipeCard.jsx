@@ -157,7 +157,7 @@ const SwipeCard = ({
       )}
 
       <div
-        className={`relative w-full max-w-sm sm:max-w-md h-[560px] sm:h-[620px] rounded-3xl overflow-hidden shadow-2xl transition-all duration-300 ease-out select-none bg-[#111422] border border-white/10 ${getAnimationClass()}`}
+        className={`relative w-full max-w-sm sm:max-w-md h-[min(540px,calc(100dvh-12.5rem))] min-h-[430px] sm:h-[620px] rounded-3xl overflow-hidden shadow-2xl transition-all duration-300 ease-out select-none bg-[#111422] border border-white/10 ${getAnimationClass()}`}
       >
         {/* Background Profile Image */}
         <img

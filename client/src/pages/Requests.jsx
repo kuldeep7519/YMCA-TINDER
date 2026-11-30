@@ -43,7 +43,7 @@ const Requests = () => {
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8">
+    <div className="max-w-5xl mx-auto px-3 sm:px-4 py-5 sm:py-8">
       {/* Match Modal */}
       <MatchModal
         isOpen={!!newMatch}
@@ -53,14 +53,14 @@ const Requests = () => {
       />
 
       {/* Header */}
-      <div className="mb-8">
-        <h1 className="text-3xl font-black text-white flex items-center gap-2">
+      <div className="mb-5 sm:mb-8">
+        <h1 className="text-2xl sm:text-3xl font-black text-white flex flex-wrap items-center gap-2">
           Pending Campus Requests
           <span className="text-xs px-2.5 py-1 rounded-full bg-gradient-to-r from-purple-500/20 to-pink-500/20 border border-purple-500/30 text-purple-300 font-bold">
             {requests?.length || 0}
           </span>
         </h1>
-        <p className="text-slate-400 text-sm">
+        <p className="text-slate-400 text-xs sm:text-sm mt-1">
           These YMCA students swiped right on you! Accept to match and start talking.
         </p>
       </div>
@@ -71,7 +71,7 @@ const Requests = () => {
           <p className="text-slate-400 text-sm">Checking your requests...</p>
         </div>
       ) : requests && requests.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
           {requests.map((item) => {
             const student = item.fromuserid;
             if (!student) return null;
@@ -80,15 +80,15 @@ const Requests = () => {
             return (
               <div
                 key={item._id}
-                className={`rounded-3xl p-4 flex items-center justify-between gap-4 shadow-xl transition-all duration-300 group ${
+                className={`rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 flex items-center justify-between gap-3 sm:gap-4 shadow-xl transition-all duration-300 group ${
                   isSuperLike
                     ? "bg-gradient-to-r from-cyan-950/30 via-[#111422] to-[#111422] border-2 border-cyan-400/50 shadow-cyan-500/20 ring-1 ring-cyan-400/30"
                     : "bg-[#111422] border border-white/10 hover:border-purple-500/40 hover:shadow-purple-500/10"
                 }`}
               >
-                <div className="flex items-center gap-3.5 min-w-0">
+                <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
                   <div
-                    className={`w-16 h-16 rounded-2xl overflow-hidden flex-shrink-0 ${
+                    className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl overflow-hidden flex-shrink-0 ${
                       isSuperLike
                         ? "ring-2 ring-cyan-400 shadow-md shadow-cyan-400/40"
                         : "ring-2 ring-purple-500/30"
