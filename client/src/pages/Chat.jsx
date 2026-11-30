@@ -595,20 +595,24 @@ const Chat = () => {
 
     let isSubscribed = true;
 
-    // Initialize Socket.io connection synchronously
+    // Initialize Socket.io connection cleanly and re-join room across reconnects
     const socket = createSocketConnection();
     socketRef.current = socket;
 
-    socket.emit("registerUser", loggedInUser._id?.toString());
-    socket.emit("joinChat", {
-      userId: loggedInUser._id?.toString(),
-      targetUserId: targetUserId?.toString(),
-    });
+    const joinAndSyncRoom = () => {
+      socket.emit("registerUser", loggedInUser._id?.toString());
+      socket.emit("joinChat", {
+        userId: loggedInUser._id?.toString(),
+        targetUserId: targetUserId?.toString(),
+      });
+      socket.emit("markMessagesRead", {
+        userId: loggedInUser._id?.toString(),
+        targetUserId: targetUserId?.toString(),
+      });
+    };
 
-    socket.emit("markMessagesRead", {
-      userId: loggedInUser._id?.toString(),
-      targetUserId: targetUserId?.toString(),
-    });
+    joinAndSyncRoom();
+    socket.on("connect", joinAndSyncRoom);
 
     // Listen for incoming messages with ID deduplication
     const handleMessageReceived = (newMsg) => {
@@ -785,6 +789,7 @@ const Chat = () => {
 
     return () => {
       isSubscribed = false;
+      socket.off("connect", joinAndSyncRoom);
       socket.off("messageReceived", handleMessageReceived);
       socket.off("messageReacted", handleMessageReacted);
       socket.off("messageUnsent", handleMessageUnsent);
@@ -995,6 +1000,13 @@ const Chat = () => {
   const handleSendMessage = async (e) => {
     e?.preventDefault();
     if ((!inputMessage.trim() && !selectedImage) || !targetUserId || !socketRef.current || sendingMessage) return;
+
+    if (!socketRef.current.connected) {
+      socketRef.current.connect();
+      setToastMessage("Reconnecting to chat server — please wait a second and tap Send again.");
+      setTimeout(() => setToastMessage(null), 3000);
+      return;
+    }
 
     const roomId = [loggedInUser._id.toString(), targetUserId.toString()].sort().join("_");
 

@@ -251,15 +251,9 @@ chatRouter.post("/chat/theme", auth, async (req, res) => {
       return res.status(403).json({ message: "Cannot modify blocked conversation" });
     }
 
-    const sortedParticipants = [loggedInUserId.toString(), targetUserId.toString()].sort();
-    await Chat.findOneAndUpdate(
-      { participants: { $all: [loggedInUserId, targetUserId] } },
-      {
-        $setOnInsert: { participants: sortedParticipants, messages: [] },
-        $set: { theme },
-      },
-      { upsert: true, new: true }
-    );
+    await Chat.updateOrCreateForPair(loggedInUserId, targetUserId, {
+      update: { $set: { theme } },
+    });
 
     res.status(200).json({ success: true, theme });
   } catch (err) {

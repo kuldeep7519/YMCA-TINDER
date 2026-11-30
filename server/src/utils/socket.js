@@ -395,7 +395,7 @@ const initializeSocket = (server) => {
         const existingChat = await Chat.findOne({
           participants: { $all: [authUserId, targetIdStr] },
         })
-          .select("streak lastMessageDate")
+          .select("_id streak lastMessageDate")
           .lean();
 
         const { streak: nextStreak, lastMessageDate: streakDate } = computeNextStreak(existingChat);
@@ -461,22 +461,15 @@ const initializeSocket = (server) => {
           updatedAt: now,
         };
 
-        // Atomic push prevents Mongoose VersionError under concurrent chat bursts
-        const sortedParticipants = [authUserId, targetIdStr].sort();
-        const updatedChat = await Chat.findOneAndUpdate(
-          { participants: { $all: [authUserId, targetIdStr] } },
-          {
-            $setOnInsert: { participants: sortedParticipants },
+        // Atomic update on existing chat or clean create for brand-new conversations
+        const updatedChat = await Chat.updateOrCreateForPair(authUserId, targetIdStr, {
+          existingId: existingChat?._id || null,
+          update: {
             $set: { streak: nextStreak, lastMessageDate: streakDate },
             $push: { messages: newMessage },
           },
-          {
-            upsert: true,
-            new: true,
-            runValidators: true,
-            projection: { streak: 1, messages: { $slice: -1 } },
-          }
-        );
+          projection: { streak: 1, messages: { $slice: -1 } },
+        });
 
         const savedMsg = updatedChat?.messages?.[updatedChat.messages.length - 1] || newMessage;
 
@@ -506,6 +499,7 @@ const initializeSocket = (server) => {
         io.to(targetIdStr).emit("newNotification", payload);
       } catch (err) {
         console.error("Socket error on sendMessage:", err);
+        socket.emit("errorMessage", "Could not send message. Please try again.");
       }
     });
 
@@ -639,15 +633,9 @@ const initializeSocket = (server) => {
         });
         if (!isConnected) return;
 
-        const sortedParticipants = [authUserId, targetIdStr].sort();
-        await Chat.findOneAndUpdate(
-          { participants: { $all: [authUserId, targetIdStr] } },
-          {
-            $setOnInsert: { participants: sortedParticipants, messages: [] },
-            $set: { theme },
-          },
-          { upsert: true, new: true }
-        );
+        await Chat.updateOrCreateForPair(authUserId, targetIdStr, {
+          update: { $set: { theme } },
+        });
 
         const roomId = [authUserId, targetIdStr].sort().join("_");
         io.to(roomId).emit("themeChanged", {

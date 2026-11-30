@@ -113,5 +113,45 @@ const chatSchema = new mongoose.Schema(
 // Fast lookup for chat between two users
 chatSchema.index({ participants: 1 });
 
+// Safe pair update/create helper (avoids MongoDB $all + $setOnInsert + upsert error on new chats)
+chatSchema.statics.updateOrCreateForPair = async function (
+  userA,
+  userB,
+  { existingId = null, update = {}, projection = null } = {}
+) {
+  const idA = userA.toString();
+  const idB = userB.toString();
+
+  let chatId = existingId;
+  if (!chatId) {
+    const found = await this.findOne({ participants: { $all: [idA, idB] } })
+      .select("_id")
+      .lean();
+    chatId = found?._id || null;
+  }
+
+  if (chatId) {
+    return this.findOneAndUpdate(
+      { _id: chatId },
+      update,
+      {
+        returnDocument: "after",
+        runValidators: true,
+        ...(projection ? { projection } : {}),
+      }
+    );
+  }
+
+  const sortedParticipants = [idA, idB]
+    .sort()
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  return this.create({
+    participants: sortedParticipants,
+    messages: update.$push?.messages ? [update.$push.messages] : [],
+    ...(update.$set || {}),
+  });
+};
+
 const Chat = mongoose.model("Chat", chatSchema);
 export default Chat;
