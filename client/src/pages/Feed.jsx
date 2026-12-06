@@ -8,6 +8,8 @@ import {
   removeUserFromFeed,
 } from "../utils/feedSlice";
 import { setQuota } from "../utils/quotaSlice";
+import { removeRequest } from "../utils/requestSlice";
+import { addConnections } from "../utils/connectionSlice";
 import SwipeCard from "../components/SwipeCard";
 import MatchModal from "../components/MatchModal";
 import FilterModal from "../components/FilterModal";
@@ -20,6 +22,7 @@ import {
   Users,
   SlidersHorizontal,
   Flame,
+  AlertTriangle,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -30,19 +33,29 @@ const Feed = () => {
   const dispatch = useDispatch();
 
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState(null);
   const [hasMore, setHasMore] = useState(false);
+  const [recoverablePassCount, setRecoverablePassCount] = useState(0);
+  const [recyclingPasses, setRecyclingPasses] = useState(false);
   const [matchedUser, setMatchedUser] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showDailyLimitModal, setShowDailyLimitModal] = useState(false);
   const toastTimerRef = useRef(null);
   const fetchingMoreRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const loadedUserIdRef = useRef(null);
 
   const [filters, setFilters] = useState({
     gender: "all",
+    branch: "all",
+    year: "all",
   });
 
-  const activeFilterCount = filters.gender !== "all" ? 1 : 0;
+  const activeFilterCount =
+    (filters.gender !== "all" ? 1 : 0) +
+    (filters.branch !== "all" ? 1 : 0) +
+    (filters.year !== "all" ? 1 : 0);
 
   const showFeedToast = (msg, durationMs = 2500) => {
     setToastMessage(msg);
@@ -58,54 +71,83 @@ const Feed = () => {
 
   const getFeed = async (activeFilters = filters, { append = false } = {}) => {
     if (append && fetchingMoreRef.current) return;
+    const reqId = append ? requestSeqRef.current : ++requestSeqRef.current;
+
     try {
       if (append) {
         fetchingMoreRef.current = true;
       } else {
         setLoading(true);
+        setFetchError(null);
       }
+
       const params = { limit: 25 };
       if (activeFilters.gender && activeFilters.gender !== "all") {
         params.gender = activeFilters.gender;
+      }
+      if (activeFilters.branch && activeFilters.branch !== "all") {
+        params.branch = activeFilters.branch;
+      }
+      if (activeFilters.year && activeFilters.year !== "all") {
+        params.year = activeFilters.year;
       }
       if (append && Array.isArray(feed) && feed.length > 0) {
         params.excludeIds = feed.map((u) => u._id).join(",");
       }
 
       const res = await axiosClient.get("/user/feed", { params });
+      if (reqId !== requestSeqRef.current) return;
+
       const incoming = res.data?.data || [];
       if (append) {
-        dispatch(appendFeed(incoming));
+        if (incoming.length > 0) {
+          dispatch(appendFeed(incoming));
+        }
+        setHasMore(incoming.length > 0 && Boolean(res.data?.hasMore));
       } else {
         dispatch(addFeed(incoming));
+        setHasMore(Boolean(res.data?.hasMore));
+        if (typeof res.data?.recoverablePassCount === "number") {
+          setRecoverablePassCount(res.data.recoverablePassCount);
+        }
       }
-      setHasMore(Boolean(res.data?.hasMore));
+
       if (res.data?.quota) {
         dispatch(setQuota(res.data.quota));
       }
     } catch (err) {
+      if (!append && reqId === requestSeqRef.current) {
+        setFetchError(err.response?.data?.message || "Failed to load campus feed. Please try again.");
+      }
       console.error("Failed to fetch feed:", err);
     } finally {
       if (append) {
         fetchingMoreRef.current = false;
-      } else {
+      } else if (reqId === requestSeqRef.current) {
         setLoading(false);
       }
     }
   };
 
   useEffect(() => {
-    if (loggedInUser && !feed) {
+    const uid = loggedInUser?._id || null;
+    if (!uid) {
+      loadedUserIdRef.current = null;
+      return;
+    }
+    const switchedUser = loadedUserIdRef.current !== uid;
+    if (switchedUser || !feed) {
+      loadedUserIdRef.current = uid;
       getFeed();
     }
-  }, [feed, loggedInUser]);
+  }, [feed, loggedInUser?._id]);
 
-  // Pre-fetch next batch cleanly when deck runs low and server indicates more profiles remain
+  // Pre-fetch next batch cleanly while cards remain and server indicates more profiles exist
   useEffect(() => {
-    if (loggedInUser && Array.isArray(feed) && feed.length <= 2 && hasMore && !loading) {
+    if (loggedInUser?._id && Array.isArray(feed) && feed.length > 0 && feed.length <= 2 && hasMore && !loading) {
       getFeed(filters, { append: true });
     }
-  }, [feed?.length, hasMore, loading, loggedInUser]);
+  }, [feed?.length, hasMore, loading, loggedInUser?._id]);
 
   // If visitor is unauthenticated, render the Teaser / Blurred Feed
   if (!loggedInUser) {
@@ -115,20 +157,29 @@ const Feed = () => {
   const handleApplyFilters = (newFilters) => {
     setFilters(newFilters);
     getFeed(newFilters);
-    const genderLabels = {
-      female: "Showing Women Only",
-      male: "Showing Men Only",
-      others: "Showing Others",
-      all: "Showing Everyone",
-    };
-    showFeedToast(genderLabels[newFilters.gender] || "Preferences updated!");
+    showFeedToast("Discovery preferences updated!");
   };
 
   const handleResetFilters = () => {
-    const defaultFilters = { gender: "all" };
+    const defaultFilters = { gender: "all", branch: "all", year: "all" };
     setFilters(defaultFilters);
     getFeed(defaultFilters);
     showFeedToast("Preferences reset to all YMCA students.");
+  };
+
+  const handleRecyclePasses = async () => {
+    if (recyclingPasses) return;
+    try {
+      setRecyclingPasses(true);
+      const res = await axiosClient.post("/user/feed/recycle-passes");
+      setRecoverablePassCount(0);
+      showFeedToast(res.data?.message || "Restored passed profiles for a second look!", 3000);
+      await getFeed(filters);
+    } catch (err) {
+      showFeedToast(err.response?.data?.message || "Could not restore passed profiles.", 3000);
+    } finally {
+      setRecyclingPasses(false);
+    }
   };
 
   const handleSwipe = async (status, targetUserId) => {
@@ -159,14 +210,24 @@ const Feed = () => {
         );
       }
 
-      // If both students liked each other, trigger the celebratory "It's a Match!" confetti screen
+      // If both students liked each other, sync requests/connections and show "It's a Match!" modal
       if (res.data?.isMatch) {
         setMatchedUser(res.data.matchedUser || currentCard);
+        dispatch(removeRequest(targetUserId));
+        axiosClient
+          .get("/user/connection")
+          .then((connRes) => {
+            if (Array.isArray(connRes.data?.data)) {
+              dispatch(addConnections(connRes.data.data));
+            }
+          })
+          .catch(() => {});
       } else if (status === "superlike") {
         showFeedToast(`You Super Liked ${currentCard?.firstName || "this student"}! ⭐ Campus Crush sent!`);
       } else if (status === "interested") {
         showFeedToast(`You liked ${currentCard?.firstName || "this student"}! 💖`);
       } else {
+        setRecoverablePassCount((c) => c + 1);
         showFeedToast(`Passed on ${currentCard?.firstName || "student"}.`);
       }
     } catch (err) {
@@ -188,9 +249,10 @@ const Feed = () => {
     dispatch(removeUserFromFeed(targetUserId));
     try {
       await axiosClient.post(`/user/block/${targetUserId}`);
-      setToastMessage(`Blocked ${student?.firstName || "user"}. They won't appear again.`);
-      setTimeout(() => setToastMessage(null), 3000);
+      showFeedToast(`Blocked ${student?.firstName || "user"}. They won't appear again.`, 3000);
     } catch (err) {
+      if (student) dispatch(restoreUserToFeed(student));
+      showFeedToast(err.response?.data?.message || "Could not block user. Please retry.", 3000);
       console.error("Error blocking user:", err);
     }
   };
@@ -199,8 +261,7 @@ const Feed = () => {
     if (wasBlocked) {
       dispatch(removeUserFromFeed(targetUserId));
     }
-    setToastMessage("Report submitted. Thank you for keeping YMCA Match safe.");
-    setTimeout(() => setToastMessage(null), 3500);
+    showFeedToast("Report submitted. Thank you for keeping YMCA Match safe.", 3500);
   };
 
   return (
@@ -275,14 +336,25 @@ const Feed = () => {
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-[#A855F7]" />
           <span>
-            {filters.gender === "female"
+            {activeFilterCount > 1
+              ? `${activeFilterCount} Filters`
+              : filters.branch !== "all"
+              ? filters.branch.split("(")[0].trim()
+              : filters.year !== "all"
+              ? filters.year.split(" ")[0]
+              : filters.gender === "female"
               ? "Women"
               : filters.gender === "male"
               ? "Men"
               : filters.gender === "others"
               ? "Others"
-              : "Everyone"}
+              : "Filters"}
           </span>
+          {activeFilterCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-purple-500 text-white text-[10px] font-black leading-tight">
+              {activeFilterCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -316,51 +388,90 @@ const Feed = () => {
             <span>{feed.length} students in queue</span>
             {activeFilterCount > 0 && (
               <span className="text-[#EC4899] text-[11px] font-bold">
-                ({activeFilterCount} filter active)
+                ({activeFilterCount} {activeFilterCount === 1 ? "filter" : "filters"} active)
               </span>
             )}
           </div>
         </div>
+      ) : fetchError ? (
+        /* Feed Error State */
+        <div className="max-w-md w-full bg-[#111422] rounded-3xl p-6 sm:p-8 text-center border border-rose-500/30 shadow-2xl space-y-5 animate-fade-in">
+          <div className="w-16 h-16 mx-auto rounded-3xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+            <AlertTriangle className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h3 className="text-xl font-black text-white">Couldn&apos;t Load Discover Feed</h3>
+            <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">{fetchError}</p>
+          </div>
+          <button
+            onClick={() => getFeed(filters)}
+            className="w-full px-5 py-3 rounded-2xl bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white font-bold text-sm shadow-lg shadow-purple-500/25 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Retry Loading Feed
+          </button>
+        </div>
       ) : (
         /* Empty Deck State */
-        <div className="max-w-md w-full bg-[#111422] rounded-3xl p-8 text-center border border-white/10 shadow-2xl space-y-6 animate-fade-in">
-          <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-purple-500/20 to-pink-500/20 border border-purple-500/30 flex items-center justify-center text-[#A855F7]">
-            <HeartCrack className="w-10 h-10" />
+        <div className="max-w-md w-full bg-[#111422] rounded-3xl p-6 sm:p-8 text-center border border-white/10 shadow-2xl space-y-5 sm:space-y-6 animate-fade-in">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 mx-auto rounded-3xl bg-gradient-to-tr from-purple-500/20 to-pink-500/20 border border-purple-500/30 flex items-center justify-center text-[#A855F7]">
+            <HeartCrack className="w-8 h-8 sm:w-10 sm:h-10" />
           </div>
 
           <div className="space-y-2">
-            <h3 className="text-2xl font-black text-white">
+            <h3 className="text-xl sm:text-2xl font-black text-white">
               {activeFilterCount > 0 ? "No Profiles Match Filter" : "That's Everyone for Today!"}
             </h3>
-            <p className="text-slate-400 text-sm leading-relaxed">
+            <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
               {activeFilterCount > 0
-                ? "Switch preference back to 'Everyone' to discover all students across JC Bose UST campus."
+                ? "Switch preferences back to view all students across JC Bose UST campus."
+                : recoverablePassCount > 0
+                ? `You've seen every new student right now, or give ${recoverablePassCount} passed profile${recoverablePassCount === 1 ? "" : "s"} a second look!`
                 : "You've swiped through all available JC Bose UST profiles. Check back later or review your incoming requests!"}
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+          <div className="flex flex-col items-center justify-center gap-2.5 pt-1">
             {activeFilterCount > 0 ? (
               <button
                 onClick={handleResetFilters}
-                className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white font-bold text-sm shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 hover:scale-105 active:scale-95 transition-all flex items-center justify-center gap-2"
+                className="w-full px-5 py-3 rounded-2xl bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white font-bold text-sm shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2"
               >
                 <RefreshCw className="w-4 h-4" />
                 Reset Filters & Refresh
               </button>
             ) : (
-              <button
-                onClick={() => getFeed()}
-                className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white font-bold text-sm shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 hover:scale-105 active:scale-95 transition-all flex items-center justify-center gap-2"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Refresh Deck
-              </button>
+              <>
+                {recoverablePassCount > 0 && (
+                  <button
+                    onClick={handleRecyclePasses}
+                    disabled={recyclingPasses}
+                    className="w-full px-5 py-3 rounded-2xl bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white font-bold text-sm shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {recyclingPasses
+                      ? "Restoring Profiles..."
+                      : `Review ${recoverablePassCount} Passed Profile${recoverablePassCount === 1 ? "" : "s"} (Second Look)`}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => getFeed()}
+                  className={`w-full px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center justify-center gap-2 ${
+                    recoverablePassCount > 0
+                      ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
+                      : "bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#EC4899] text-white shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 hover:scale-[1.02] active:scale-95"
+                  }`}
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Refresh Deck
+                </button>
+              </>
             )}
 
             <Link
               to="/requests"
-              className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white font-semibold text-sm transition-all"
+              className="w-full px-5 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white font-semibold text-sm transition-all"
             >
               See Who Liked You
             </Link>

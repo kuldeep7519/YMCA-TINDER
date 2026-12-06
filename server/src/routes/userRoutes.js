@@ -119,27 +119,51 @@ userRouter.get("/user/request/recieved", auth, async (req, res) => {
       )
     );
 
-    const connectionrequest = await connectionModel
-      .find({
-        touserid: loggedinuser._id,
-        status: { $in: ["interested", "superlike"] },
-      })
-      .populate("fromuserid", [
-        "firstName",
-        "lastName",
-        "photoUrl",
-        "age",
-        "gender",
-        "branch",
-        "year",
-        "bio",
-        "interest",
-      ]);
+    const [connectionrequest, lockedConnections] = await Promise.all([
+      connectionModel
+        .find({
+          touserid: loggedinuser._id,
+          status: { $in: ["interested", "superlike"] },
+        })
+        .populate("fromuserid", [
+          "firstName",
+          "lastName",
+          "photoUrl",
+          "age",
+          "gender",
+          "branch",
+          "year",
+          "bio",
+          "interest",
+        ]),
+      connectionModel
+        .find({
+          status: { $in: ["accepted", "rejected"] },
+          $or: [{ fromuserid: loggedinuser._id }, { touserid: loggedinuser._id }],
+        })
+        .select("fromuserid touserid")
+        .lean(),
+    ]);
 
-    // Filter out any requests from blocked or banned users
-    const filteredRequests = connectionrequest.filter(
-      (r) => r.fromuserid && !r.fromuserid.isBanned && !blockedIds.has(r.fromuserid._id.toString())
-    );
+    const lockedPartnerIds = new Set();
+    const myIdReqStr = loggedinuser._id.toString();
+    lockedConnections.forEach((c) => {
+      const f = c.fromuserid?.toString();
+      const t = c.touserid?.toString();
+      if (f && f !== myIdReqStr) lockedPartnerIds.add(f);
+      if (t && t !== myIdReqStr) lockedPartnerIds.add(t);
+    });
+
+    // Filter out any requests from blocked, banned, or already accepted/rejected users
+    const filteredRequests = connectionrequest.filter((r) => {
+      const senderId = r.fromuserid?._id?.toString();
+      return (
+        r.fromuserid &&
+        !r.fromuserid.isBanned &&
+        !blockedIds.has(senderId) &&
+        !lockedPartnerIds.has(senderId)
+      );
+    });
 
     res.status(200).json({
       data: filteredRequests,
@@ -252,6 +276,7 @@ userRouter.get("/user/connection", auth, async (req, res) => {
       console.error("Streak & lastMessage lookup error (handled):", e);
     }
 
+    const seenPartnerIds = new Set();
     const data = connections
       .map((connection) => {
         if (!connection.fromuserid || !connection.touserid) return null;
@@ -261,13 +286,16 @@ userRouter.get("/user/connection", auth, async (req, res) => {
             : connection.fromuserid;
 
         if (target.isBanned) return null;
+        const targetIdStr = target._id.toString();
+        if (seenPartnerIds.has(targetIdStr)) return null;
+        seenPartnerIds.add(targetIdStr);
 
         const targetObj = target.toObject ? target.toObject() : { ...target };
         delete targetObj.isBanned;
-        targetObj.isBlockedByMe = myBlockedIds.has(target._id.toString());
-        targetObj.isBlockedByThem = theirBlockedIds.has(target._id.toString());
-        targetObj.streak = streakMap.get(target._id.toString()) || 0;
-        targetObj.lastMessage = lastMessageMap.get(target._id.toString()) || null;
+        targetObj.isBlockedByMe = myBlockedIds.has(targetIdStr);
+        targetObj.isBlockedByThem = theirBlockedIds.has(targetIdStr);
+        targetObj.streak = streakMap.get(targetIdStr) || 0;
+        targetObj.lastMessage = lastMessageMap.get(targetIdStr) || null;
         return targetObj;
       })
       .filter(Boolean);
@@ -287,27 +315,77 @@ userRouter.get("/user/connection", auth, async (req, res) => {
   }
 });
 
-// 3. The Tinder Feed with Discovery Filters & Block Exclusions
+const PASS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7-day cooldown before passed profiles become eligible to backfill
+
+// 3. Smart Discover Feed: Unseen-First Sampling, Directional Pass Cooldown, Reverse-Like Boost & Affinity Ranking
 userRouter.get("/user/feed", auth, async (req, res) => {
   try {
     const loggedinuser = req.user;
+    const myIdStr = loggedinuser._id.toString();
     const { gender, branch, year, limit: rawLimit, excludeIds } = req.query;
     const limit = Math.min(40, Math.max(1, parseInt(rawLimit, 10) || 25));
 
-    // A. Find all connection requests involving logged-in user
-    const connections = await connectionModel
-      .find({
-        $or: [{ touserid: loggedinuser._id }, { fromuserid: loggedinuser._id }],
+    // A. Fetch connections, blocks, and refresh IST swipe quota in parallel
+    const [connections, blocks] = await Promise.all([
+      connectionModel
+        .find({
+          $or: [{ touserid: loggedinuser._id }, { fromuserid: loggedinuser._id }],
+        })
+        .select("fromuserid touserid status updatedAt")
+        .lean(),
+      Block.find({
+        $or: [{ userId: loggedinuser._id }, { blockedUserId: loggedinuser._id }],
       })
-      .select("fromuserid touserid");
+        .select("userId blockedUserId")
+        .lean(),
+      checkAndResetDailySwipes(loggedinuser),
+    ]);
 
-    const hideusersfromfeed = new Set();
-    connections.forEach((req) => {
-      if (req.fromuserid) hideusersfromfeed.add(req.fromuserid.toString());
-      if (req.touserid) hideusersfromfeed.add(req.touserid.toString());
+    const permanentHideIds = new Set([myIdStr]);
+    blocks.forEach((b) => {
+      if (b.userId) permanentHideIds.add(b.userId.toString());
+      if (b.blockedUserId) permanentHideIds.add(b.blockedUserId.toString());
+    });
+
+    const allMyIgnoredIds = new Set();
+    const recentPassIds = new Set();
+    const expiredPassIds = new Set();
+    const admirerPriorityMap = new Map(); // Incoming interested/superlike stays visible + prioritized
+    const nowMs = Date.now();
+
+    connections.forEach((conn) => {
+      const fromId = conn.fromuserid?.toString();
+      const toId = conn.touserid?.toString();
+      if (!fromId || !toId) return;
+
+      if (conn.status === "accepted" || conn.status === "rejected") {
+        permanentHideIds.add(fromId);
+        permanentHideIds.add(toId);
+        return;
+      }
+
+      if (fromId === myIdStr) {
+        if (conn.status === "interested" || conn.status === "superlike") {
+          permanentHideIds.add(toId);
+        } else if (conn.status === "ignored") {
+          allMyIgnoredIds.add(toId);
+          const passedAtMs = conn.updatedAt ? new Date(conn.updatedAt).getTime() : 0;
+          if (nowMs - passedAtMs < PASS_COOLDOWN_MS) {
+            recentPassIds.add(toId);
+          } else {
+            expiredPassIds.add(toId);
+          }
+        }
+      } else if (toId === myIdStr) {
+        if (conn.status === "interested" || conn.status === "superlike") {
+          admirerPriorityMap.set(fromId, conn.status);
+        }
+        // Incoming "ignored" is directional: only hides from the passer's feed, never locks out the other student
+      }
     });
 
     // Exclude profiles already queued in the client's current deck batch
+    const clientExcludedIds = new Set();
     if (typeof excludeIds === "string" && excludeIds.trim()) {
       excludeIds
         .split(",")
@@ -315,26 +393,29 @@ userRouter.get("/user/feed", auth, async (req, res) => {
         .forEach((id) => {
           const clean = id.trim();
           if (mongoose.Types.ObjectId.isValid(clean)) {
-            hideusersfromfeed.add(clean);
+            clientExcludedIds.add(clean);
           }
         });
     }
 
-    // B. Find all blocks involving logged-in user
-    const blocks = await Block.find({
-      $or: [{ userId: loggedinuser._id }, { blockedUserId: loggedinuser._id }],
-    });
-    blocks.forEach((b) => {
-      hideusersfromfeed.add(b.userId.toString());
-      hideusersfromfeed.add(b.blockedUserId.toString());
+    let recoverablePassCount = 0;
+    recentPassIds.forEach((id) => {
+      if (!permanentHideIds.has(id)) {
+        recoverablePassCount += 1;
+      }
     });
 
-    // C. Always hide yourself
-    hideusersfromfeed.add(loggedinuser._id.toString());
+    const unseenExcludedIds = new Set([
+      ...permanentHideIds,
+      ...allMyIgnoredIds,
+      ...clientExcludedIds,
+    ]);
+    const unseenExcludedObjectIds = Array.from(unseenExcludedIds)
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
 
-    // D. Build query filters (strictly exclude paused & banned accounts)
-    const query = {
-      _id: { $nin: Array.from(hideusersfromfeed) },
+    // B. Build reusable attribute filters (strictly exclude paused & banned accounts)
+    const baseFilterQuery = {
       isPaused: { $ne: true },
       isBanned: { $ne: true },
     };
@@ -342,71 +423,143 @@ userRouter.get("/user/feed", auth, async (req, res) => {
     if (typeof gender === "string" && gender !== "all") {
       const cleanGender = gender.toLowerCase().trim();
       if (["male", "female", "others"].includes(cleanGender)) {
-        query.gender = cleanGender;
+        baseFilterQuery.gender = cleanGender;
       }
     }
-    if (typeof branch === "string" && branch !== "all") {
-      const cleanBranch = escapeRegex(branch.replace(/[()]/g, "").trim().split(" ")[0]);
+    if (typeof branch === "string" && branch !== "all" && branch.trim()) {
+      const baseBranch = branch.split("(")[0].trim();
+      const cleanBranch = escapeRegex(baseBranch || branch.trim());
       if (cleanBranch) {
-        query.branch = { $regex: new RegExp(cleanBranch, "i") };
+        baseFilterQuery.branch = { $regex: new RegExp(cleanBranch, "i") };
       }
     }
-    if (typeof year === "string" && year !== "all") {
+    if (typeof year === "string" && year !== "all" && year.trim()) {
       const yearMatch = year.match(/\d+(?:st|nd|rd|th)?/i);
       if (yearMatch) {
-        query.year = { $regex: new RegExp(escapeRegex(yearMatch[0]), "i") };
+        baseFilterQuery.year = { $regex: new RegExp(escapeRegex(yearMatch[0]), "i") };
       } else {
-        query.year = year.trim();
+        baseFilterQuery.year = { $regex: new RegExp(escapeRegex(year.trim()), "i") };
       }
     }
 
-    const users = await User.find(query)
-      .select([
-        "firstName",
-        "lastName",
-        "photoUrl",
-        "age",
-        "gender",
-        "branch",
-        "year",
-        "bio",
-        "interest",
-      ])
-      .limit(limit + 1)
-      .lean();
+    const unseenQuery = {
+      ...baseFilterQuery,
+      _id: { $nin: unseenExcludedObjectIds },
+    };
 
-    const hasMore = users.length > limit;
-    const batchUsers = users.slice(0, limit);
+    const projectionFields = {
+      firstName: 1,
+      lastName: 1,
+      photoUrl: 1,
+      age: 1,
+      gender: 1,
+      branch: 1,
+      year: 1,
+      bio: 1,
+      interest: 1,
+      createdAt: 1,
+    };
 
-    // Fisher-Yates (Knuth) Shuffle algorithm for fair, randomized campus discovery
-    const shuffledUsers = [...batchUsers];
-    for (let i = shuffledUsers.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffledUsers[i], shuffledUsers[j]] = [shuffledUsers[j], shuffledUsers[i]];
+    // C. Sample truly unseen students first (prevents old 2,200+ passes from crowding unseen profiles)
+    const sampleSize = Math.min(150, Math.max(limit * 3, 60));
+    const [totalUnseen, sampledUnseen] = await Promise.all([
+      User.countDocuments(unseenQuery),
+      User.aggregate([
+        { $match: unseenQuery },
+        { $sample: { size: sampleSize } },
+        { $project: projectionFields },
+      ]),
+    ]);
+
+    // Eligible expired (>7d) passes are only used to backfill once unseen students < limit
+    const eligibleExpiredIds = Array.from(expiredPassIds).filter(
+      (id) => !permanentHideIds.has(id) && !clientExcludedIds.has(id) && mongoose.Types.ObjectId.isValid(id)
+    );
+
+    let sampledExpired = [];
+    let totalExpiredMatching = 0;
+    if (eligibleExpiredIds.length > 0) {
+      const expiredQuery = {
+        ...baseFilterQuery,
+        _id: { $in: eligibleExpiredIds.map((id) => new mongoose.Types.ObjectId(id)) },
+      };
+      if (sampledUnseen.length < limit) {
+        const [expCount, expDocs] = await Promise.all([
+          User.countDocuments(expiredQuery),
+          User.aggregate([
+            { $match: expiredQuery },
+            { $sample: { size: Math.max(limit - sampledUnseen.length, 20) } },
+            { $project: projectionFields },
+          ]),
+        ]);
+        totalExpiredMatching = expCount;
+        sampledExpired = expDocs;
+      } else {
+        totalExpiredMatching = await User.countDocuments(expiredQuery);
+      }
     }
 
-    // Smart Campus Sorting: Profiles with bio/photo appear first (shuffled), followed by basic profiles
-    const completeProfiles = [];
-    const basicProfiles = [];
+    // D. Score & rank helper
+    const myInterestSet = new Set(
+      (Array.isArray(loggedinuser.interest) ? loggedinuser.interest : [])
+        .map((tag) => String(tag).toLowerCase().trim())
+        .filter(Boolean)
+    );
+    const io = req.app.get("io");
+    const onlineSet = new Set(io?.getOnlineUserIds ? io.getOnlineUserIds() : []);
+    const newSignupCutoffMs = nowMs - 72 * 60 * 60 * 1000;
 
-    shuffledUsers.forEach((u) => {
-      const hasBio = Boolean(u.bio && u.bio.trim().length > 0);
-      const hasPhoto = Boolean(u.photoUrl && typeof u.photoUrl === "string" && u.photoUrl.trim().length > 0);
-      if (hasBio || hasPhoto) {
-        completeProfiles.push(u);
-      } else {
-        basicProfiles.push(u);
-      }
-    });
+    const scoreCandidate = (u) => {
+      const uid = u._id.toString();
+      const candidateInterests = Array.isArray(u.interest) ? u.interest : [];
+      const sharedInterests = candidateInterests.filter((tag) =>
+        myInterestSet.has(String(tag).toLowerCase().trim())
+      );
 
-    const finalFeed = [...completeProfiles, ...basicProfiles];
+      const hasBio = Boolean(
+        u.bio &&
+          u.bio.trim().length > 0 &&
+          !u.bio.startsWith("Hey there! I am")
+      );
+      const hasPhoto = Boolean(
+        u.photoUrl && typeof u.photoUrl === "string" && u.photoUrl.trim().length > 0
+      );
+      const admirerType = admirerPriorityMap.get(uid);
+      const isOnline = onlineSet.has(uid); // Internal rank boost only (not exposed on non-matched cards)
+      const isNewSignup = u.createdAt && new Date(u.createdAt).getTime() >= newSignupCutoffMs;
 
-    await checkAndResetDailySwipes(loggedinuser);
+      let score = Math.random() * 14;
+      if (hasPhoto) score += 18;
+      if (hasBio) score += 12;
+      if (admirerType === "superlike") score += 28;
+      else if (admirerType === "interested") score += 20;
+      if (isOnline) score += 15;
+      if (isNewSignup) score += 12;
+      score += Math.min(24, sharedInterests.length * 8);
+
+      const { createdAt: _createdAt, ...publicProfile } = u;
+      return {
+        profile: {
+          ...publicProfile,
+          sharedInterests,
+        },
+        score,
+      };
+    };
+
+    const rankedUnseen = sampledUnseen.map(scoreCandidate).sort((a, b) => b.score - a.score);
+    const rankedExpired = sampledExpired.map(scoreCandidate).sort((a, b) => b.score - a.score);
+
+    const combined = [...rankedUnseen, ...rankedExpired].slice(0, limit).map((item) => item.profile);
+    const totalRemainingPool = totalUnseen + totalExpiredMatching;
+    const hasMore = totalRemainingPool > combined.length;
+
     const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (loggedinuser.dailySwipesCount || 0));
 
     res.json({
-      data: finalFeed,
+      data: combined,
       hasMore,
+      recoverablePassCount,
       quota: {
         dailyLimit: DAILY_SWIPE_LIMIT,
         remainingSwipes,
@@ -415,6 +568,63 @@ userRouter.get("/user/feed", auth, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ message: "Failed to load discover feed" });
+  }
+});
+
+// 3b. Recycle passed ("ignored") profiles for a Second Look when deck runs dry
+userRouter.post("/user/feed/recycle-passes", auth, async (req, res) => {
+  try {
+    const loggedinuser = req.user;
+    const [lockedConns, blocks] = await Promise.all([
+      connectionModel
+        .find({
+          status: { $in: ["accepted", "rejected", "interested", "superlike"] },
+          $or: [{ fromuserid: loggedinuser._id }, { touserid: loggedinuser._id }],
+        })
+        .select("fromuserid touserid status")
+        .lean(),
+      Block.find({
+        $or: [{ userId: loggedinuser._id }, { blockedUserId: loggedinuser._id }],
+      })
+        .select("userId blockedUserId")
+        .lean(),
+    ]);
+
+    const myIdStr = loggedinuser._id.toString();
+    const excludeFromRecycle = new Set();
+    blocks.forEach((b) => {
+      if (b.userId) excludeFromRecycle.add(b.userId.toString());
+      if (b.blockedUserId) excludeFromRecycle.add(b.blockedUserId.toString());
+    });
+    lockedConns.forEach((c) => {
+      const fromId = c.fromuserid?.toString();
+      const toId = c.touserid?.toString();
+      if (c.status === "accepted" || c.status === "rejected" || fromId === myIdStr) {
+        if (fromId && fromId !== myIdStr) excludeFromRecycle.add(fromId);
+        if (toId && toId !== myIdStr) excludeFromRecycle.add(toId);
+      }
+    });
+
+    const excludedObjectIds = Array.from(excludeFromRecycle)
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    const result = await connectionModel.deleteMany({
+      fromuserid: loggedinuser._id,
+      status: "ignored",
+      ...(excludedObjectIds.length > 0 ? { touserid: { $nin: excludedObjectIds } } : {}),
+    });
+
+    res.status(200).json({
+      success: true,
+      recycledCount: result.deletedCount || 0,
+      message:
+        result.deletedCount > 0
+          ? `Brought back ${result.deletedCount} passed profile${result.deletedCount === 1 ? "" : "s"} for a second look!`
+          : "No passed profiles waiting to be restored.",
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: "Failed to restore passed profiles" });
   }
 });
 

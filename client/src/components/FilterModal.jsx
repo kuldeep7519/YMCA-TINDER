@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { Users, X, RotateCcw } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { Users, X, RotateCcw, GraduationCap, BookOpen } from "lucide-react";
+import { YMCA_BRANCHES, YEARS } from "../utils/constants";
 
 const GENDER_OPTIONS = [
   { label: "Everyone", value: "all", desc: "All JC Bose UST students" },
@@ -10,32 +11,44 @@ const GENDER_OPTIONS = [
 
 const FilterModal = ({ isOpen, onClose, filters, onApplyFilters, onResetFilters }) => {
   const [localGender, setLocalGender] = useState(filters?.gender || "all");
+  const [localBranch, setLocalBranch] = useState(filters?.branch || "all");
+  const [localYear, setLocalYear] = useState(filters?.year || "all");
+
+  useEffect(() => {
+    if (isOpen) {
+      setLocalGender(filters?.gender || "all");
+      setLocalBranch(filters?.branch || "all");
+      setLocalYear(filters?.year || "all");
+    }
+  }, [isOpen, filters]);
 
   if (!isOpen) return null;
 
   const handleApply = () => {
-    onApplyFilters({ gender: localGender });
+    onApplyFilters({ gender: localGender, branch: localBranch, year: localYear });
     onClose();
   };
 
   const handleReset = () => {
     setLocalGender("all");
+    setLocalBranch("all");
+    setLocalYear("all");
     onResetFilters();
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className="w-full max-w-sm bg-[#111422] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-5 animate-slide-up text-white">
+      <div className="w-full max-w-sm bg-[#111422] border border-white/10 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 animate-slide-up text-white max-h-[90dvh] overflow-y-auto">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-[#6366F1] via-[#A855F7] to-[#EC4899] flex items-center justify-center text-white shadow-md shadow-purple-500/25">
               <Users className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-white">Show Me</h3>
-              <p className="text-[11px] text-slate-400">Select who you want to discover</p>
+              <h3 className="font-bold text-base text-white">Discovery Filters</h3>
+              <p className="text-[11px] text-slate-400">Customize who you discover at YMCA</p>
             </div>
           </div>
           <button
@@ -47,7 +60,8 @@ const FilterModal = ({ isOpen, onClose, filters, onApplyFilters, onResetFilters 
         </div>
 
         {/* Gender Options */}
-        <div className="space-y-2.5">
+        <div className="space-y-2">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">Show Me</p>
           {GENDER_OPTIONS.map((g) => {
             const isSelected = localGender === g.value;
             return (
@@ -55,7 +69,7 @@ const FilterModal = ({ isOpen, onClose, filters, onApplyFilters, onResetFilters 
                 key={g.value}
                 type="button"
                 onClick={() => setLocalGender(g.value)}
-                className={`w-full p-3.5 rounded-2xl text-left border transition-all flex items-center justify-between group ${
+                className={`w-full p-3 rounded-2xl text-left border transition-all flex items-center justify-between group ${
                   isSelected
                     ? "bg-gradient-to-r from-purple-500/20 to-pink-500/20 border-purple-500/60 shadow-lg shadow-purple-500/15"
                     : "bg-[#171A2B] border-white/5 hover:border-white/20"
@@ -85,6 +99,47 @@ const FilterModal = ({ isOpen, onClose, filters, onApplyFilters, onResetFilters 
           })}
         </div>
 
+        {/* Campus Branch & Academic Year Filters */}
+        <div className="grid grid-cols-1 gap-3 pt-1">
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 px-1">
+              <GraduationCap className="w-3.5 h-3.5 text-[#A855F7]" />
+              <span>Department / Branch</span>
+            </label>
+            <select
+              value={localBranch}
+              onChange={(e) => setLocalBranch(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#171A2B] border border-white/10 focus:border-purple-500 focus:outline-none text-xs font-semibold text-white"
+            >
+              <option value="all">All YMCA Branches</option>
+              {YMCA_BRANCHES.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 px-1">
+              <BookOpen className="w-3.5 h-3.5 text-[#EC4899]" />
+              <span>Academic Year</span>
+            </label>
+            <select
+              value={localYear}
+              onChange={(e) => setLocalYear(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#171A2B] border border-white/10 focus:border-purple-500 focus:outline-none text-xs font-semibold text-white"
+            >
+              <option value="all">All Years</option>
+              {YEARS.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         {/* Actions */}
         <div className="flex items-center justify-between pt-3 border-t border-white/10">
           <button
@@ -93,7 +148,7 @@ const FilterModal = ({ isOpen, onClose, filters, onApplyFilters, onResetFilters 
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white text-xs font-semibold transition-all"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Everyone
+            Reset All
           </button>
           <div className="flex items-center gap-2">
             <button

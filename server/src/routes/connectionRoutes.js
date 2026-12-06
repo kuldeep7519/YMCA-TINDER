@@ -126,79 +126,95 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
       return res.status(404).json({ success: false, message: "User does not exist" });
     }
 
-    const ExistingConnection = await connectionModel.findOne({
+    const myIdStr = loggedinuser._id.toString();
+    const toIdStr = to_id.toString();
+
+    const existingDocs = await connectionModel.find({
       $or: [
         { fromuserid: loggedinuser._id, touserid: to_id },
         { fromuserid: to_id, touserid: loggedinuser._id },
       ],
     });
 
-    if (ExistingConnection) {
-      // If the target user already liked me (interested or superlike) and I like them back:
-      // IT'S A MATCH! Instantly upgrade connection to "accepted"
-      const isReverseLike =
-        ExistingConnection.fromuserid.toString() === to_id.toString() &&
-        ExistingConnection.touserid.toString() === loggedinuser._id.toString() &&
-        (ExistingConnection.status === "interested" || ExistingConnection.status === "superlike");
+    // Hard mutual locks: active match or explicit rejection/unmatch cannot be re-requested
+    if (existingDocs.some((d) => d.status === "accepted")) {
+      return res.status(400).json({ success: false, message: "You are already matched with this student." });
+    }
+    if (existingDocs.some((d) => d.status === "rejected")) {
+      return res.status(400).json({ success: false, message: "Connection request unavailable." });
+    }
 
-      if (isReverseLike && (status === "interested" || status === "superlike")) {
-        const updatedQuotaUser = await consumeSwipeAtomically(loggedinuser);
-        if (!updatedQuotaUser) {
-          return res.status(429).json({
-            success: false,
-            limitReached: true,
-            dailyLimit: DAILY_SWIPE_LIMIT,
-            remainingSwipes: 0,
-            message: `Daily campus swipe limit reached (${DAILY_SWIPE_LIMIT}/${DAILY_SWIPE_LIMIT}). Swipes recharge at midnight! 🌙`,
-          });
-        }
+    const myRecord = existingDocs.find((d) => d.fromuserid?.toString() === myIdStr) || null;
+    const theirRecord = existingDocs.find((d) => d.fromuserid?.toString() === toIdStr) || null;
 
-        ExistingConnection.status = "accepted";
-        await ExistingConnection.save();
-
-        // Real-time socket notification + persistent bell alert to the other user
-        const io = req.app.get("io");
-        if (io) {
-          io.to(to_id.toString()).emit("newRequestNotification", {
-            from: loggedinuser.firstName,
-            status: "accepted",
-          });
-        }
-        await sendUserNotification({
-          io,
-          userId: to_id,
-          title: "🎉 It's a Match!",
-          message: `You and ${loggedinuser.firstName} liked each other! Say hi now.`,
-          type: "match",
-          link: `/chat/${loggedinuser._id}`,
-          senderLabel: "Campus Match",
-        });
-
-        const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (updatedQuotaUser.dailySwipesCount || 0));
-
-        return res.status(200).json({
-          success: true,
-          isMatch: true,
-          message: "It's a Match! 🎉",
-          matchedUser: {
-            _id: IsuserExist._id,
-            firstName: IsuserExist.firstName,
-            lastName: IsuserExist.lastName,
-            photoUrl: IsuserExist.photoUrl,
-            branch: IsuserExist.branch,
-            year: IsuserExist.year,
-            bio: IsuserExist.bio,
-            interest: IsuserExist.interest,
-          },
-          remainingSwipes,
-          dailyLimit: DAILY_SWIPE_LIMIT,
-        });
-      }
-
+    if (myRecord && (myRecord.status === "interested" || myRecord.status === "superlike")) {
       return res.status(400).json({ success: false, message: "Connection request already exists" });
     }
 
-    // Consume 1 swipe atomically BEFORE creating connection when positive swipe
+    // Reverse-like handling when target already sent interested/superlike to me
+    const isReverseLike =
+      theirRecord && (theirRecord.status === "interested" || theirRecord.status === "superlike");
+
+    if (isReverseLike && (status === "interested" || status === "superlike")) {
+      const updatedQuotaUser = await consumeSwipeAtomically(loggedinuser);
+      if (!updatedQuotaUser) {
+        return res.status(429).json({
+          success: false,
+          limitReached: true,
+          dailyLimit: DAILY_SWIPE_LIMIT,
+          remainingSwipes: 0,
+          message: `Daily campus swipe limit reached (${DAILY_SWIPE_LIMIT}/${DAILY_SWIPE_LIMIT}). Swipes recharge at midnight! 🌙`,
+        });
+      }
+
+      theirRecord.status = "accepted";
+      await theirRecord.save();
+      if (myRecord) {
+        await connectionModel.deleteOne({ _id: myRecord._id });
+      }
+
+      // Real-time socket notification + persistent bell alert to the other user
+      const io = req.app.get("io");
+      if (io) {
+        io.to(toIdStr).emit("newRequestNotification", {
+          from: loggedinuser.firstName,
+          status: "accepted",
+        });
+      }
+      await sendUserNotification({
+        io,
+        userId: to_id,
+        title: "🎉 It's a Match!",
+        message: `You and ${loggedinuser.firstName} liked each other! Say hi now.`,
+        type: "match",
+        link: `/chat/${loggedinuser._id}`,
+        senderLabel: "Campus Match",
+      });
+
+      const remainingSwipes = Math.max(0, DAILY_SWIPE_LIMIT - (updatedQuotaUser.dailySwipesCount || 0));
+
+      return res.status(200).json({
+        success: true,
+        isMatch: true,
+        message: "It's a Match! 🎉",
+        matchedUser: {
+          _id: IsuserExist._id,
+          firstName: IsuserExist.firstName,
+          lastName: IsuserExist.lastName,
+          photoUrl: IsuserExist.photoUrl,
+          branch: IsuserExist.branch,
+          year: IsuserExist.year,
+          bio: IsuserExist.bio,
+          interest: IsuserExist.interest,
+        },
+        remainingSwipes,
+        dailyLimit: DAILY_SWIPE_LIMIT,
+      });
+    }
+    // Note: if isReverseLike && status === "ignored", fall through and record my directional "ignored" pass
+    // instead of silently destroying the other student's pending /requests entry as "rejected".
+
+    // Consume 1 swipe atomically BEFORE writing when positive swipe
     let updatedQuotaUser = loggedinuser;
     if (status === "interested" || status === "superlike") {
       updatedQuotaUser = await consumeSwipeAtomically(loggedinuser);
@@ -215,13 +231,23 @@ connectionRouter.post("/request/send/:status/:to_id", auth, async (req, res) => 
       await checkAndResetDailySwipes(loggedinuser);
     }
 
-    const connection = new connectionModel({
-      fromuserid: loggedinuser._id,
-      touserid: to_id,
-      status: status,
-    });
-
-    await connection.save();
+    // Update own prior "ignored" record (e.g. after 3-day cooldown / recycle) or create a directional record
+    // Note: if theirRecord is "ignored", it stays untouched — user2 can still discover & like user1 cleanly
+    let connection;
+    if (myRecord && myRecord.status === "ignored") {
+      connection = await connectionModel.findByIdAndUpdate(
+        myRecord._id,
+        { $set: { status } },
+        { returnDocument: "after" }
+      );
+    } else {
+      connection = new connectionModel({
+        fromuserid: loggedinuser._id,
+        touserid: to_id,
+        status: status,
+      });
+      await connection.save();
+    }
 
     // Push real-time notification + persistent alert for positive swipes
     const io = req.app.get("io");
@@ -296,6 +322,16 @@ connectionRouter.patch("/request/review/:status/:from_id", auth, async (req, res
 
     connection.status = status;
     await connection.save();
+
+    // Remove any opposite stale "ignored" row so pair holds one clean state
+    await connectionModel.deleteMany({
+      _id: { $ne: connection._id },
+      status: "ignored",
+      $or: [
+        { fromuserid: from_id, touserid: loggedinuser._id },
+        { fromuserid: loggedinuser._id, touserid: from_id },
+      ],
+    });
 
     // Push real-time notification + persistent alert to the sender if request was accepted
     if (status === "accepted") {

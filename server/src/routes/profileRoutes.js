@@ -90,8 +90,8 @@ ProfileRoute.post("/profile/change-password", auth, async (req, res) => {
       return res.status(400).json({ message: "New password must be different from your current password." });
     }
 
-    const freshUser = await User.findById(req.user._id).select("password tokenVersion");
-    if (!freshUser) {
+    const freshUser = await User.findById(req.user._id).select("+password tokenVersion");
+    if (!freshUser || !freshUser.password) {
       return res.status(404).json({ message: "Account not found." });
     }
 
@@ -125,8 +125,8 @@ ProfileRoute.delete("/profile/me", auth, async (req, res) => {
       return res.status(400).json({ message: "Password confirmation is required to delete your account." });
     }
 
-    const freshUser = await User.findById(req.user._id);
-    if (!freshUser) {
+    const freshUser = await User.findById(req.user._id).select("+password");
+    if (!freshUser || !freshUser.password) {
       return res.status(404).json({ message: "Account not found." });
     }
 

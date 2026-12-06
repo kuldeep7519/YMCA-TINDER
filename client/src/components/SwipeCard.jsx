@@ -294,14 +294,21 @@ const SwipeCard = ({
           {/* Interests Badges */}
           {user.interest && user.interest.length > 0 && (
             <div className="flex flex-wrap gap-1.5 mb-5 max-h-16 overflow-hidden">
-              {user.interest.slice(0, showDetails ? user.interest.length : 4).map((tag, i) => (
-                <span
-                  key={i}
-                  className="px-2.5 py-1 rounded-lg bg-black/50 backdrop-blur-md border border-white/10 text-slate-200 text-xs font-medium"
-                >
-                  {tag}
-                </span>
-              ))}
+              {user.interest.slice(0, showDetails ? user.interest.length : 4).map((tag, i) => {
+                const isShared = Array.isArray(user.sharedInterests) && user.sharedInterests.includes(tag);
+                return (
+                  <span
+                    key={i}
+                    className={`px-2.5 py-1 rounded-lg backdrop-blur-md border text-xs font-medium ${
+                      isShared
+                        ? "bg-purple-500/30 border-purple-400/60 text-purple-100 shadow-sm shadow-purple-500/20"
+                        : "bg-black/50 border-white/10 text-slate-200"
+                    }`}
+                  >
+                    {tag}
+                  </span>
+                );
+              })}
               {!showDetails && user.interest.length > 4 && (
                 <button
                   onClick={() => setShowDetails(true)}
