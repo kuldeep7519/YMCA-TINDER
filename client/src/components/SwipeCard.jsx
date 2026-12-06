@@ -22,20 +22,38 @@ const SwipeCard = ({
 }) => {
   const [showDetails, setShowDetails] = useState(false);
   const [swipeDirection, setSwipeDirection] = useState(null);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const swipeTimerRef = useRef(null);
+  const resetTimerRef = useRef(null);
+  const wasDraggedRef = useRef(false);
+  const dragRef = useRef({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    lockedHorizontal: false,
+  });
 
   useEffect(() => {
     return () => {
       if (swipeTimerRef.current) clearTimeout(swipeTimerRef.current);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
     };
   }, []);
 
   const triggerSwipe = useCallback(
     (status) => {
       if (swipeTimerRef.current) return;
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+
       if (status === "interested") {
         setSwipeDirection("right");
       } else if (status === "superlike") {
@@ -47,10 +65,116 @@ const SwipeCard = ({
       swipeTimerRef.current = setTimeout(() => {
         swipeTimerRef.current = null;
         onSwipe(status, user._id);
+        // Restore card visibility if parent keeps card mounted (e.g. daily swipe limit modal)
+        resetTimerRef.current = setTimeout(() => {
+          resetTimerRef.current = null;
+          setSwipeDirection(null);
+          setDragOffset({ x: 0, y: 0 });
+        }, 120);
       }, 280);
     },
     [onSwipe, user._id]
   );
+
+  const handlePointerDown = (e) => {
+    if (!isTop || swipeDirection || swipeTimerRef.current || showReportModal || confirmBlock || showMenu) {
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.target.closest("button, a, input, textarea, select, [data-no-drag='true']")) {
+      return;
+    }
+
+    wasDraggedRef.current = false;
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      lockedHorizontal: false,
+    };
+  };
+
+  const handlePointerMove = (e) => {
+    const state = dragRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (!state.lockedHorizontal) {
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (Math.max(absX, absY) < 8) return;
+
+      // Allow natural vertical page scroll without hijacking diagonal drags
+      if (absY > absX * 1.25 && absY >= 10) {
+        state.active = false;
+        return;
+      }
+
+      state.lockedHorizontal = true;
+      wasDraggedRef.current = true;
+      setIsDragging(true);
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if pointer already lifted
+      }
+    }
+
+    setDragOffset({ x: dx, y: dy * 0.25 });
+  };
+
+  const finishDrag = (e, cancelled = false) => {
+    const state = dragRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const { startX, startY, startTime, lockedHorizontal } = state;
+    state.active = false;
+
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore capture cleanup errors
+    }
+
+    setIsDragging(false);
+    setTimeout(() => {
+      wasDraggedRef.current = false;
+    }, 0);
+
+    if (cancelled) {
+      setDragOffset({ x: 0, y: 0 });
+      return;
+    }
+
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    const elapsed = Date.now() - startTime;
+    const isQuickFlick = elapsed <= 240 && Math.abs(dx) >= 50 && Math.abs(dx) >= Math.abs(dy) * 1.2;
+
+    if (!lockedHorizontal && !isQuickFlick) {
+      setDragOffset({ x: 0, y: 0 });
+      return;
+    }
+
+    const isRightSwipe = dx >= 95 || (dx >= 50 && elapsed <= 240);
+    const isLeftSwipe = dx <= -95 || (dx <= -50 && elapsed <= 240);
+
+    if (isRightSwipe) {
+      wasDraggedRef.current = true;
+      triggerSwipe("interested");
+    } else if (isLeftSwipe) {
+      wasDraggedRef.current = true;
+      triggerSwipe("ignored");
+    } else {
+      setDragOffset({ x: 0, y: 0 });
+    }
+  };
 
   // Handle keyboard arrow navigation for the top card
   useEffect(() => {
@@ -88,17 +212,50 @@ const SwipeCard = ({
     }
   };
 
-  const getAnimationClass = () => {
+  const dragRightOpacity =
+    swipeDirection === "right"
+      ? 1
+      : !swipeDirection && dragOffset.x > 18
+      ? Math.min(1, (dragOffset.x - 18) / 80)
+      : 0;
+
+  const dragLeftOpacity =
+    swipeDirection === "left"
+      ? 1
+      : !swipeDirection && dragOffset.x < -18
+      ? Math.min(1, (-dragOffset.x - 18) / 80)
+      : 0;
+
+  const getCardStyle = () => {
     if (swipeDirection === "right") {
-      return "translate-x-[150%] rotate-12 opacity-0";
+      return {
+        transform: "translate3d(150%, 24px, 0) rotate(14deg)",
+        opacity: 0,
+      };
     }
     if (swipeDirection === "left") {
-      return "-translate-x-[150%] -rotate-12 opacity-0";
+      return {
+        transform: "translate3d(-150%, 24px, 0) rotate(-14deg)",
+        opacity: 0,
+      };
     }
     if (swipeDirection === "up") {
-      return "-translate-y-[150%] scale-95 opacity-0";
+      return {
+        transform: "translate3d(0, -150%, 0) scale(0.95)",
+        opacity: 0,
+      };
     }
-    return "translate-x-0 rotate-0 opacity-100";
+    if (isDragging || dragOffset.x !== 0 || dragOffset.y !== 0) {
+      const rotateDeg = Math.max(-18, Math.min(18, dragOffset.x * 0.05));
+      return {
+        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0) rotate(${rotateDeg}deg)`,
+        opacity: 1,
+      };
+    }
+    return {
+      transform: "translate3d(0, 0, 0) rotate(0deg)",
+      opacity: 1,
+    };
   };
 
   const fallbackPhoto =
@@ -157,12 +314,28 @@ const SwipeCard = ({
       )}
 
       <div
-        className={`relative w-full max-w-sm sm:max-w-md h-[min(540px,calc(100dvh-12.5rem))] min-h-[430px] sm:h-[620px] rounded-3xl overflow-hidden shadow-2xl transition-all duration-300 ease-out select-none bg-[#111422] border border-white/10 ${getAnimationClass()}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishDrag(e, false)}
+        onPointerCancel={(e) => finishDrag(e, true)}
+        style={getCardStyle()}
+        className={`relative w-full max-w-sm sm:max-w-md h-[min(540px,calc(100dvh-12.5rem))] min-h-[430px] sm:h-[620px] rounded-3xl overflow-hidden shadow-2xl select-none bg-[#111422] border touch-pan-y will-change-transform ${
+          isDragging
+            ? "transition-none cursor-grabbing"
+            : "transition-[transform,opacity,border-color,box-shadow] duration-300 ease-out"
+        } ${isTop && !isDragging && !swipeDirection ? "cursor-grab" : ""} ${
+          dragRightOpacity > 0.35
+            ? "border-fuchsia-400/60 shadow-fuchsia-500/20"
+            : dragLeftOpacity > 0.35
+            ? "border-rose-500/60 shadow-rose-500/20"
+            : "border-white/10"
+        }`}
       >
         {/* Background Profile Image */}
         <img
           src={getValidPhotoUrl()}
           alt={user.firstName}
+          draggable={false}
           className="absolute inset-0 w-full h-full object-cover pointer-events-none"
           onError={(e) => {
             e.target.onerror = null;
@@ -171,13 +344,25 @@ const SwipeCard = ({
         />
 
         {/* Swipe Overlay Badges */}
-        {swipeDirection === "right" && (
-          <div className="absolute top-8 left-8 border-4 border-fuchsia-400 bg-fuchsia-500/20 backdrop-blur-md text-fuchsia-300 font-extrabold text-3xl px-6 py-2 rounded-2xl -rotate-12 z-30 uppercase tracking-widest shadow-xl animate-fade-in">
+        {dragRightOpacity > 0 && (
+          <div
+            style={{
+              opacity: dragRightOpacity,
+              transform: `rotate(-12deg) scale(${0.92 + dragRightOpacity * 0.1})`,
+            }}
+            className="absolute top-8 left-8 border-4 border-fuchsia-400 bg-fuchsia-500/20 backdrop-blur-md text-fuchsia-300 font-extrabold text-3xl px-6 py-2 rounded-2xl z-30 uppercase tracking-widest shadow-xl pointer-events-none"
+          >
             LIKE 💖
           </div>
         )}
-        {swipeDirection === "left" && (
-          <div className="absolute top-8 right-8 border-4 border-rose-500 bg-rose-500/20 backdrop-blur-md text-rose-300 font-extrabold text-3xl px-6 py-2 rounded-2xl rotate-12 z-30 uppercase tracking-widest shadow-xl animate-fade-in">
+        {dragLeftOpacity > 0 && (
+          <div
+            style={{
+              opacity: dragLeftOpacity,
+              transform: `rotate(12deg) scale(${0.92 + dragLeftOpacity * 0.1})`,
+            }}
+            className="absolute top-8 right-8 border-4 border-rose-500 bg-rose-500/20 backdrop-blur-md text-rose-300 font-extrabold text-3xl px-6 py-2 rounded-2xl z-30 uppercase tracking-widest shadow-xl pointer-events-none"
+          >
             PASS ❌
           </div>
         )}
@@ -280,7 +465,10 @@ const SwipeCard = ({
           {/* Bio */}
           {user.bio && (
             <p
-              onClick={() => setShowDetails(!showDetails)}
+              onClick={() => {
+                if (wasDraggedRef.current) return;
+                setShowDetails(!showDetails);
+              }}
               className={`text-slate-200 text-sm leading-relaxed mb-3 transition-all cursor-pointer ${
                 showDetails
                   ? "line-clamp-none bg-black/60 p-3 rounded-2xl backdrop-blur-md border border-white/10"
@@ -363,10 +551,15 @@ const SwipeCard = ({
             </button>
           </div>
 
-          {/* Keyboard hint */}
+          {/* Swipe & keyboard hints */}
+          <div className="text-center mt-2.5 sm:hidden">
+            <span className="text-[11px] text-slate-300/80 font-medium">
+              Swipe ← Pass • → Like • Tap ⭐ Super Like
+            </span>
+          </div>
           <div className="text-center mt-3 hidden sm:block">
             <span className="text-[11px] text-slate-400 font-medium">
-              <kbd className="kbd kbd-xs bg-white/10 text-white border-0">←</kbd> Pass •{" "}
+              Drag card or use <kbd className="kbd kbd-xs bg-white/10 text-white border-0">←</kbd> Pass •{" "}
               <kbd className="kbd kbd-xs bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">↑ or S</kbd> Super Like ⭐ •{" "}
               <kbd className="kbd kbd-xs bg-white/10 text-white border-0">→</kbd> Like
             </span>
