@@ -491,12 +491,9 @@ const AdminDashboard = () => {
   // Handle Update Report Status
   const handleUpdateReportStatus = async (reportId, newStatus) => {
     try {
-      const headers = getAdminHeaders();
-      const res = await axiosClient.patch(
-        `/admin/report/${reportId}/status`,
-        { status: newStatus },
-        { headers }
-      );
+      const res = await axiosClient.patch(`/admin/report/${reportId}/status`, {
+        status: newStatus,
+      });
 
       if (res.data.success) {
         setReports((prev) =>
@@ -504,13 +501,16 @@ const AdminDashboard = () => {
         );
         showToast(`Report marked as ${newStatus} ✅`);
         // Refresh counts in background
-        axiosClient.get("/admin/stats", { headers }).then((r) => {
-          if (r.data.stats) setStats(r.data.stats);
-        });
+        axiosClient
+          .get("/admin/stats")
+          .then((r) => {
+            if (r.data.stats) setStats(r.data.stats);
+          })
+          .catch(() => {});
       }
     } catch (err) {
       console.error("Failed to update status:", err);
-      showToast("Error updating report status");
+      showToast(err.response?.data?.message || "Error updating report status");
     }
   };
 
@@ -521,15 +521,10 @@ const AdminDashboard = () => {
 
     try {
       setActionLoading(true);
-      const headers = getAdminHeaders();
-      const res = await axiosClient.post(
-        `/admin/user/${user._id}/ban`,
-        {
-          isBanned: isBanning,
-          banReason: isBanning ? (banReasonInput.trim() || "Violation of campus guidelines") : "",
-        },
-        { headers }
-      );
+      const res = await axiosClient.post(`/admin/user/${user._id}/ban`, {
+        isBanned: isBanning,
+        banReason: isBanning ? (banReasonInput.trim() || "Violation of campus guidelines") : "",
+      });
 
       if (res.data.success) {
         showToast(res.data.message);
@@ -557,7 +552,7 @@ const AdminDashboard = () => {
       }
     } catch (err) {
       console.error("Failed to ban user:", err);
-      showToast("Failed to update user ban status");
+      showToast(err.response?.data?.message || "Failed to update user ban status");
     } finally {
       setActionLoading(false);
     }
@@ -570,8 +565,7 @@ const AdminDashboard = () => {
 
     try {
       setActionLoading(true);
-      const headers = getAdminHeaders();
-      const res = await axiosClient.delete(`/admin/user/${user._id}`, { headers });
+      const res = await axiosClient.delete(`/admin/user/${user._id}`);
 
       if (res.data.success) {
         showToast(res.data.message);
@@ -582,7 +576,7 @@ const AdminDashboard = () => {
       }
     } catch (err) {
       console.error("Failed to delete user:", err);
-      showToast("Failed to delete account");
+      showToast(err.response?.data?.message || "Failed to delete account");
     } finally {
       setActionLoading(false);
     }
